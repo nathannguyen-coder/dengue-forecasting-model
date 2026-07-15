@@ -1,6 +1,7 @@
 # Dengue outbreak forecasting model
 
-First iteration of a leakage-safe dengue forecasting pipeline for the DrivenData DengAI data.
+First iteration of a leakage-safe dengue forecasting pipeline, plus a separate
+Puerto Rico-wide operational outbreak detector that refreshes from public APIs.
 
 The project compares two related goals:
 
@@ -24,16 +25,49 @@ Alert metrics for the recall-focused policy:
 
 That means the alert policy catches about 52 of every 100 actual outbreak weeks, and about 32 of every 100 alerts correspond to actual outbreak weeks.
 
+### Puerto Rico-wide operational baseline
+
+The first Puerto Rico-wide champion was trained through **May 18, 2026** on
+**385 complete official weeks**. Its expanding-time validation results are:
+
+| Model available at prediction time | Precision | Recall | F1 | PR-AUC | Brier |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Weather only | 79.5% | 91.8% | 0.852 | 0.761 | 0.172 |
+| Weather + eight exact recent case weeks | 85.4% | 90.7% | 0.880 | 0.847 | 0.159 |
+
+These are held-out historical results from only 125 validation rows. They are
+useful for comparing model versions, but they are not a clinical validation or
+an official outbreak declaration. Live performance will accumulate in
+`data/operational/monitoring/latest_metrics.json` as target weeks become final.
+
 ## Project structure
 
 ```text
 dengue-forecasting-model/
 ├── docs/
 │   └── model-explainer.html
+├── config/
+│   └── operations.json
+├── data/operational/
+│   ├── cases/
+│   ├── monitoring/
+│   └── predictions.csv
+├── models/operational/pr/
+│   ├── champion.joblib
+│   ├── champion.json
+│   └── history.jsonl
 ├── notebooks/
 │   └── dengue_forecasting_model.ipynb
 ├── src/
-│   └── dengue_forecast_model.py
+│   ├── continuous_pipeline.py
+│   ├── dengue_forecast_model.py
+│   ├── near_realtime_outbreak_detection.py
+│   ├── official_case_data.py
+│   └── puerto_rico_operational.py
+├── tests/
+├── .github/workflows/
+│   ├── monthly-guarded-retraining.yml
+│   └── weekly-operational-update.yml
 ├── requirements.txt
 └── README.md
 ```
@@ -87,6 +121,172 @@ python src/dengue_forecast_model.py
 ```
 
 The script prints fold-level, city-level, and overall model metrics.
+
+## Near-real-time outbreak detection
+
+The separate live detector keeps the historical dengue case labels and model
+architecture, but rebuilds the weather history with Open-Meteo before training.
+This avoids asking a model trained on the competition's weather definitions to
+interpret values produced by a different API.
+
+For each city, the live program:
+
+1. Loads the historical DengAI case dates and counts.
+2. Downloads matching historical Open-Meteo weather and caches it locally.
+3. Defines outbreak labels using seasonal thresholds calculated from earlier
+   years only.
+4. Trains and time-calibrates a weather-only outbreak classifier.
+5. Trains a second classifier that also uses recent case lags.
+6. Downloads recent conditions and a 16-day Open-Meteo forecast.
+7. Scores the current city-specific week and the following week.
+
+Run both cities:
+
+```bash
+python src/near_realtime_outbreak_detection.py --city all
+```
+
+The first run downloads the historical data, performs time-based calibration,
+and saves versioned fitted detectors, so it can take several minutes. Later
+runs load compatible models from `.cache/near_realtime/`; live forecast
+responses are still refreshed after six hours. Detailed alert rows are saved to
+`outputs/near_realtime_outbreak_alerts.csv`.
+
+### Optional recent cases
+
+Add a CSV when recent official case reports are available:
+
+```bash
+python src/near_realtime_outbreak_detection.py \
+  --city sj \
+  --recent-cases data/recent_cases.csv
+```
+
+The CSV format is:
+
+```csv
+city,week_start_date,total_cases
+sj,2026-05-11,18
+sj,2026-05-18,21
+```
+
+The example is abbreviated; supply at least eight consecutive weekly rows for
+the city if you want the current-week prediction to use case-lag features.
+
+The case-aware classifier is used only when the file contains all eight exact
+weekly counts immediately preceding a scored week. If even one required week is
+missing, that row is explicitly labeled `weather_only`. This prevents delayed
+case reporting from becoming a hidden or fabricated input.
+
+Useful options:
+
+```text
+--weeks-ahead 0       Score only the current week
+--alert-gate 0.35     Override the time-selected probability cutoff
+--target-recall 0.80  Set the recall goal used to select the cutoff
+--refresh             Redownload historical and live inputs
+--output PATH         Choose the output CSV location
+```
+
+The live output includes the probability, alert gate, model variant, held-out
+precision/recall/F1, weather cache state, forecast-day count, recent-case age,
+and the historical seasonal case threshold. A stale API cache is labeled
+`stale_fallback` rather than being silently presented as fresh data.
+
+## Puerto Rico-wide continuous pipeline
+
+The operational geography is all of Puerto Rico, not only San Juan. The old
+San Juan and Iquitos model remains available as a historical benchmark, but it
+is not reused for Puerto Rico-wide predictions because it learned a different
+target population.
+
+### Inputs
+
+- Official case labels come from the Puerto Rico Department of Health's
+  [`arbovirus_cases_summary` catalog](https://biostatistics.salud.pr.gov/swagger/index.html).
+  Daily PCR and IgM counts are added and aggregated into complete Monday–Sunday
+  weeks. Missing dates make a week incomplete rather than silently becoming
+  zero cases.
+- Weather comes from [Open-Meteo](https://open-meteo.com/) at San Juan, Arecibo,
+  Mayagüez, Ponce, Caguas, and Fajardo. The code spatially averages most fields
+  and preserves island sampled temperature extremes. Every point must be
+  complete for a daily island row to be used.
+- The Peru open-data catalog is checked for the legacy Iquitos experiment. Its
+  large official CSV currently requires a manual download, which can be
+  normalized with `import-peru`; it does not affect the Puerto Rico model.
+
+### Outbreak definition
+
+An actual outbreak week is a week whose official total cases are at or above
+the historical 75th percentile for that part of the year. The threshold uses a
+five-week seasonal neighborhood: the target week, two nearby weeks before, and
+two after. During validation, thresholds are calculated only from earlier
+years. This is a statistical research label, not the Department of Health's
+official declaration process.
+
+### Training and prediction policy
+
+The pipeline trains two calibrated classifiers:
+
+1. `weather_only`, which is always usable.
+2. `weather_plus_recent_cases`, which is used only when all eight exact prior
+   official weeks are present. Otherwise the pipeline explicitly falls back to
+   weather only.
+
+The latest four weeks are considered provisional and cannot become retraining
+labels. Monthly retraining also waits for at least 13 newly finalized weeks.
+The candidate replaces the champion only if all four guardrails pass:
+
+- precision falls by no more than 0.03;
+- recall falls by no more than 0.03;
+- PR-AUC falls by no more than 0.02; and
+- Brier score rises by no more than 0.02.
+
+This is scheduled retraining, not an uncontrolled model that continuously
+changes itself after every prediction.
+
+### Run the operational flow locally
+
+```bash
+# Refresh official cases and source status only
+python src/continuous_pipeline.py ingest
+
+# Weekly official-data refresh, two predictions, and outcome monitoring
+python src/continuous_pipeline.py weekly
+
+# Candidate retraining plus guarded promotion, prediction, and monitoring
+python src/continuous_pipeline.py monthly
+
+# Recalculate monitoring metrics without downloading weather
+python src/continuous_pipeline.py monitor
+
+# Optional legacy Iquitos official-data import
+python src/continuous_pipeline.py import-peru --csv /path/to/peru_dengue.csv
+```
+
+Useful reproducibility options are `--as-of YYYY-MM-DD` and `--refresh`.
+
+### GitHub Actions and bot commits
+
+`weekly-operational-update.yml` runs every Wednesday and
+`monthly-guarded-retraining.yml` runs on the first day of each month. Each job:
+
+1. installs the pinned minimum dependencies;
+2. runs all offline tests;
+3. executes the appropriate pipeline command; and
+4. commits only versioned operational data, reports, and champion artifacts as
+   `github-actions[bot]`.
+
+The repository must allow GitHub Actions **read and write** workflow permission
+for bot commits. Branch rules must also allow this workflow to update the
+default branch; otherwise the safe alternative is to change the final workflow
+step to open a pull request.
+
+Run the offline tests with:
+
+```bash
+python -m unittest discover -s tests -v
+```
 
 ## Model explainer
 

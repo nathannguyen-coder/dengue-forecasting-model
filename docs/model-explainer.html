@@ -397,8 +397,73 @@
       </article>
     </section>
 
+    <section class="card card-border mt-6 bg-base-100">
+      <div class="card-body">
+        <div class="badge badge-primary badge-soft">New operational layer</div>
+        <h2 class="card-title text-2xl">From the city experiment to Puerto Rico-wide alerts</h2>
+        <p>
+          The MAE results above still describe the original San Juan and Iquitos
+          case-count experiment. The continuously updated system is a separate
+          Puerto Rico-wide outbreak classifier because island totals are a different
+          prediction target and should not be fed into the old city model.
+        </p>
+
+        <div class="mt-4 grid gap-4 md:grid-cols-3">
+          <div class="stat rounded-box bg-base-200">
+            <div class="stat-title">Official history</div>
+            <div class="stat-value text-primary">385</div>
+            <div class="stat-desc">Complete weeks through May 18, 2026</div>
+          </div>
+          <div class="stat rounded-box bg-base-200">
+            <div class="stat-title">Weather-only recall</div>
+            <div class="stat-value text-warning">91.8%</div>
+            <div class="stat-desc">Time-held-out research result</div>
+          </div>
+          <div class="stat rounded-box bg-base-200">
+            <div class="stat-title">Weather-only precision</div>
+            <div class="stat-value text-warning">79.5%</div>
+            <div class="stat-desc">Time-held-out research result</div>
+          </div>
+        </div>
+
+        <ul class="steps steps-vertical mt-6 w-full lg:steps-horizontal">
+          <li class="step step-primary">Official PR cases</li>
+          <li class="step step-primary">Six island weather points</li>
+          <li class="step step-primary">Hold out later years</li>
+          <li class="step step-primary">Calibrate probabilities</li>
+          <li class="step step-primary">Apply alert gate</li>
+          <li class="step step-primary">Monitor final outcomes</li>
+        </ul>
+
+        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+          <div class="alert alert-info alert-soft">
+            <span><strong>Actual outbreak week:</strong> official weekly PCR + IgM cases meet or exceed the historical 75th percentile for that part of the year. During testing, only earlier years define that line.</span>
+          </div>
+          <div class="alert alert-warning alert-soft">
+            <span><strong>Why weather-only may be used:</strong> the case-aware model requires all eight exact previous weeks. Delayed reports trigger an explicit fallback instead of guessed case values.</span>
+          </div>
+        </div>
+
+        <div class="mt-5 overflow-x-auto">
+          <table class="table table-zebra">
+            <thead>
+              <tr><th>Operational variant</th><th>Precision</th><th>Recall</th><th>F1</th><th>PR-AUC</th><th>Brier</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Weather only</strong></td><td>79.5%</td><td>91.8%</td><td>0.852</td><td>0.761</td><td>0.172</td></tr>
+              <tr><td><strong>Weather + recent cases</strong></td><td>85.4%</td><td>90.7%</td><td>0.880</td><td>0.847</td><td>0.159</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="alert alert-success alert-soft mt-5">
+          <span><strong>Guarded automation:</strong> GitHub Actions checks weekly, but model retraining waits for 13 new finalized weeks. A candidate is promoted only if precision, recall, PR-AUC, and probability accuracy stay within the approved limits.</span>
+        </div>
+      </div>
+    </section>
+
     <footer class="mt-8 text-center text-sm opacity-60">
-      <p>Based on the executed notebook’s four expanding-year validation folds per city.</p>
+      <p>Historical MAE results use the notebook’s expanding-year folds; Puerto Rico-wide alert results use 125 later, time-held-out weeks.</p>
       <p class="mt-1">Design source: DaisyUI/Tailwind fallback because the project is a Jupyter notebook with no application design system.</p>
     </footer>
   </main>
