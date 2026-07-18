@@ -22,6 +22,8 @@ from official_case_data import (  # noqa: E402
     normalize_puerto_rico_daily_cases,
 )
 from puerto_rico_operational import (  # noqa: E402
+    CaseForecastBundle,
+    _case_forecast_metrics,
     evaluate_promotion,
     finalized_cases,
     spatially_aggregate_daily_weather,
@@ -87,9 +89,135 @@ class OfficialCaseDataTests(unittest.TestCase):
             self.assertEqual(int(changes.loc[0, "new_total_cases"]), 12)
             self.assertEqual(int(pd.read_csv(current).loc[0, "total_cases"]), 12)
 
+    def test_unchanged_case_snapshot_preserves_canonical_retrieval_time(self) -> None:
+        snapshot = pd.DataFrame(
+            {
+                "geography": ["pr"],
+                "week_start_date": [pd.Timestamp("2026-01-05")],
+                "total_cases": [10],
+                "pcr_cases": [7],
+                "igm_cases": [3],
+                "complete_week": [True],
+                "source_file_id": ["same-file"],
+                "source_publication_date": ["2026-02-01"],
+                "retrieved_at_utc": ["2026-02-02T00:00:00+00:00"],
+                "source_page": ["official"],
+            }
+        )
+        refreshed = snapshot.copy()
+        refreshed["retrieved_at_utc"] = "2026-02-09T00:00:00+00:00"
+
+        with tempfile.TemporaryDirectory() as directory:
+            current = Path(directory) / "current.csv"
+            revisions = Path(directory) / "revisions.csv"
+            merge_case_snapshot(snapshot, current, revisions)
+            changes = merge_case_snapshot(refreshed, current, revisions)
+            stored = pd.read_csv(current)
+
+        self.assertTrue(changes.empty)
+        self.assertEqual(
+            stored.loc[0, "retrieved_at_utc"], "2026-02-02T00:00:00+00:00"
+        )
+
+    def test_same_total_with_revised_components_still_updates_case_table(self) -> None:
+        snapshot = pd.DataFrame(
+            {
+                "geography": ["pr"],
+                "week_start_date": [pd.Timestamp("2026-01-05")],
+                "total_cases": [10],
+                "pcr_cases": [7],
+                "igm_cases": [3],
+                "complete_week": [True],
+                "source_file_id": ["same-file"],
+                "source_publication_date": ["2026-02-01"],
+                "retrieved_at_utc": ["2026-02-02T00:00:00+00:00"],
+                "source_page": ["official"],
+            }
+        )
+        revised_components = snapshot.copy()
+        revised_components["pcr_cases"] = 6
+        revised_components["igm_cases"] = 4
+
+        with tempfile.TemporaryDirectory() as directory:
+            current = Path(directory) / "current.csv"
+            revisions = Path(directory) / "revisions.csv"
+            merge_case_snapshot(snapshot, current, revisions)
+            merge_case_snapshot(revised_components, current, revisions)
+            stored = pd.read_csv(current)
+
+        self.assertEqual(int(stored.loc[0, "pcr_cases"]), 6)
+        self.assertEqual(int(stored.loc[0, "igm_cases"]), 4)
+
 
 class PuertoRicoOperationalTests(unittest.TestCase):
     """Protect geographic coverage, label delay, and promotion policy."""
+
+    def test_case_forecast_bundle_enforces_nonnegative_ordered_quantiles(self) -> None:
+        class ConstantModel:
+            def __init__(self, value: float) -> None:
+                self.value = value
+
+            def predict(self, frame: pd.DataFrame) -> np.ndarray:
+                return np.array([self.value] * len(frame))
+
+        bundle = CaseForecastBundle(
+            models={
+                0.50: ConstantModel(20),
+                0.80: ConstantModel(15),
+                0.90: ConstantModel(-3),
+            },
+            feature_columns=["feature"],
+            validation_metrics={},
+            validation_predictions=[],
+        )
+
+        forecast = bundle.predict({"feature": 1})
+
+        self.assertEqual(forecast, {"p50": 20.0, "p80": 20.0, "p90": 20.0})
+
+    def test_case_forecast_bundle_adds_residual_to_last_observed_count(self) -> None:
+        class ConstantResidualModel:
+            def __init__(self, change: float) -> None:
+                self.change = change
+
+            def predict(self, frame: pd.DataFrame) -> np.ndarray:
+                return np.array([self.change] * len(frame))
+
+        bundle = CaseForecastBundle(
+            models={
+                0.50: ConstantResidualModel(-5),
+                0.80: ConstantResidualModel(2),
+                0.90: ConstantResidualModel(8),
+            },
+            feature_columns=["cases_lag_1", "weather"],
+            validation_metrics={},
+            validation_predictions=[],
+            baseline_column="cases_lag_1",
+        )
+
+        forecast = bundle.predict({"cases_lag_1": 40, "weather": 1})
+
+        self.assertEqual(forecast, {"p50": 35.0, "p80": 42.0, "p90": 48.0})
+
+    def test_case_forecast_metrics_separate_normal_and_outbreak_mae(self) -> None:
+        predictions = pd.DataFrame(
+            {
+                "actual_cases": [10, 20, 100, 120],
+                "predicted_cases_p50": [12, 18, 80, 90],
+                "predicted_cases_p80": [15, 25, 110, 125],
+                "predicted_cases_p90": [20, 30, 130, 140],
+                "actual_outbreak": [0, 0, 1, 1],
+                "outbreak_threshold": [40, 40, 40, 40],
+                "cases_lag_1": [9, 19, 90, 110],
+            }
+        )
+
+        metrics = _case_forecast_metrics(predictions)
+
+        self.assertAlmostEqual(metrics["mae"], 13.5)
+        self.assertAlmostEqual(metrics["normal_week_mae"], 2.0)
+        self.assertAlmostEqual(metrics["outbreak_week_mae"], 25.0)
+        self.assertEqual(metrics["p90_coverage"], 1.0)
 
     def test_spatial_weather_uses_all_points_and_preserves_extremes(self) -> None:
         dates = pd.date_range("2026-01-01", periods=2, freq="D")
@@ -171,6 +299,96 @@ class PuertoRicoOperationalTests(unittest.TestCase):
             {"minimum_new_finalized_weeks": 13, "promotion_guardrails": {}},
         )
         self.assertTrue(decision.promote)
+
+    def test_schema_upgrade_can_establish_first_case_mae_baseline(self) -> None:
+        common_metrics = {
+            "precision": 0.80,
+            "recall": 0.90,
+            "pr_auc": 0.75,
+            "brier": 0.17,
+        }
+        champion = {
+            "model_schema_version": 2,
+            "training_data_cutoff": "2026-05-18",
+            "weather_only_metrics": common_metrics,
+        }
+        candidate = {
+            "model_schema_version": 3,
+            "training_data_cutoff": "2026-05-18",
+            "weather_only_metrics": common_metrics,
+            "weather_only_case_forecast_metrics": {
+                "mae": 20.0,
+                "outbreak_week_mae": 30.0,
+            },
+            "weather_plus_recent_cases_case_forecast_metrics": {
+                "mae": 10.0,
+                "outbreak_week_mae": 12.0,
+            },
+        }
+        config = {
+            "minimum_new_finalized_weeks": 13,
+            "promotion_guardrails": {
+                "precision_tolerance": 0.03,
+                "recall_tolerance": 0.03,
+                "pr_auc_tolerance": 0.02,
+                "brier_tolerance": 0.02,
+                "case_mae_relative_tolerance": 0.10,
+                "outbreak_mae_relative_tolerance": 0.15,
+            },
+        }
+
+        decision = evaluate_promotion(candidate, champion, config)
+
+        self.assertTrue(decision.promote)
+        self.assertTrue(any("baselines established" in reason for reason in decision.reasons))
+
+    def test_later_candidate_is_rejected_when_case_mae_regresses(self) -> None:
+        classifier_metrics = {
+            "precision": 0.80,
+            "recall": 0.90,
+            "pr_auc": 0.75,
+            "brier": 0.17,
+        }
+        champion = {
+            "model_schema_version": 3,
+            "case_forecast_schema_version": 1,
+            "training_data_cutoff": "2026-01-05",
+            "weather_only_metrics": classifier_metrics,
+            "weather_only_case_forecast_metrics": {
+                "mae": 20.0,
+                "outbreak_week_mae": 30.0,
+            },
+            "weather_plus_recent_cases_case_forecast_metrics": {
+                "mae": 10.0,
+                "outbreak_week_mae": 12.0,
+            },
+        }
+        candidate = {
+            **champion,
+            "training_data_cutoff": "2026-04-06",
+            "weather_only_case_forecast_metrics": {
+                "mae": 23.0,
+                "outbreak_week_mae": 30.0,
+            },
+        }
+        config = {
+            "minimum_new_finalized_weeks": 13,
+            "promotion_guardrails": {
+                "precision_tolerance": 0.03,
+                "recall_tolerance": 0.03,
+                "pr_auc_tolerance": 0.02,
+                "brier_tolerance": 0.02,
+                "case_mae_relative_tolerance": 0.10,
+                "outbreak_mae_relative_tolerance": 0.15,
+            },
+        }
+
+        decision = evaluate_promotion(candidate, champion, config)
+
+        self.assertFalse(decision.promote)
+        self.assertTrue(
+            any("case_mae guardrail: fail" in reason for reason in decision.reasons)
+        )
 
 
 if __name__ == "__main__":

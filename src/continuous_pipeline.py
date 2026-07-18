@@ -36,6 +36,8 @@ from official_case_data import (
     write_source_status,
 )
 from puerto_rico_operational import (
+    CASE_FORECAST_SCHEMA_VERSION,
+    MODEL_SCHEMA_VERSION,
     append_predictions,
     finalized_cases,
     load_champion,
@@ -115,7 +117,12 @@ def train_and_guard(
         if champion_path.exists()
         else None
     )
-    if champion_metadata is not None:
+    if (
+        champion_metadata is not None
+        and champion_metadata.get("model_schema_version") == MODEL_SCHEMA_VERSION
+        and champion_metadata.get("case_forecast_schema_version")
+        == CASE_FORECAST_SCHEMA_VERSION
+    ):
         new_weeks = int(
             (
                 stable["week_start_date"].max()
@@ -225,6 +232,12 @@ def main() -> None:
                 "week_start_date",
                 "lead_weeks",
                 "model_variant",
+                "predicted_cases_p50",
+                "predicted_cases_p80",
+                "predicted_cases_p90",
+                "case_forecast_reliability",
+                "historical_outbreak_threshold_cases",
+                "case_risk_level",
                 "outbreak_probability",
                 "alert_gate",
                 "outbreak_alert",

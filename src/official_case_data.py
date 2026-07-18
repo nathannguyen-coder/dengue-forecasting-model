@@ -290,6 +290,23 @@ def merge_case_snapshot(
                 }
             )
 
+    # Re-fetching the exact same published source file should not rewrite every
+    # historical row merely to update ``retrieved_at_utc``. The source-status
+    # artifact records each API check separately, while this canonical table
+    # changes only when the official file or its weekly contents change. This
+    # keeps scheduled bot commits small and reviewable.
+    if len(current) and not revision_rows and len(current) == len(new_cases):
+        comparison_columns = [
+            column for column in CASE_TABLE_COLUMNS if column != "retrieved_at_utc"
+        ]
+        current_values = current[comparison_columns].reset_index(drop=True)
+        new_values = (
+            new_cases.sort_values(["geography", "week_start_date"])[comparison_columns]
+            .reset_index(drop=True)
+        )
+        if current_values.equals(new_values):
+            return pd.DataFrame(revision_rows)
+
     current_path.parent.mkdir(parents=True, exist_ok=True)
     new_cases.sort_values(["geography", "week_start_date"]).to_csv(current_path, index=False)
 

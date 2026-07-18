@@ -20,6 +20,8 @@
     "precision_tolerance": 0.03,
     "recall_tolerance": 0.03,
     "pr_auc_tolerance": 0.02,
-    "brier_tolerance": 0.02
+    "brier_tolerance": 0.02,
+    "case_mae_relative_tolerance": 0.10,
+    "outbreak_mae_relative_tolerance": 0.15
   }
 }

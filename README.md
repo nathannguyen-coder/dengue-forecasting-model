@@ -1,7 +1,8 @@
 # Dengue outbreak forecasting model
 
 First iteration of a leakage-safe dengue forecasting pipeline, plus a separate
-Puerto Rico-wide operational outbreak detector that refreshes from public APIs.
+Puerto Rico-wide operational case forecaster and outbreak detector that refresh
+from public APIs.
 
 The project compares two related goals:
 
@@ -35,6 +36,23 @@ The first Puerto Rico-wide champion was trained through **May 18, 2026** on
 | Weather only | 79.5% | 91.8% | 0.852 | 0.761 | 0.172 |
 | Weather + eight exact recent case weeks | 85.4% | 90.7% | 0.880 | 0.847 | 0.159 |
 
+The same held-out weeks are also used to evaluate weekly case-count forecasts.
+P50 is the median prediction and is the point forecast scored with MAE.
+
+| Case forecast available at prediction time | Overall MAE | Normal-week MAE | Outbreak-week MAE | Persistence reference* |
+| --- | ---: | ---: | ---: | ---: |
+| Weather only | 59.81 | 14.24 | 72.96 | 10.90 |
+| Weather + eight exact recent case weeks | **10.69** | **6.96** | **11.77** | 10.90 |
+
+The recent-case model predicts the change from last week's count and adds that
+change back to the last observed count. This is slightly better than simply
+reusing last week's count. The weather-only count forecast is much weaker and
+should be treated as a low-reliability fallback, even though the separate
+weather-only outbreak classifier still has strong held-out recall.
+
+\*The persistence reference repeats last week's case count, so it is not
+available when the official case feed itself is delayed.
+
 These are held-out historical results from only 125 validation rows. They are
 useful for comparing model versions, but they are not a clinical validation or
 an official outbreak declaration. Live performance will accumulate in
@@ -55,7 +73,8 @@ dengue-forecasting-model/
 ├── models/operational/pr/
 │   ├── champion.joblib
 │   ├── champion.json
-│   └── history.jsonl
+│   ├── history.jsonl
+│   └── validation_predictions.csv
 ├── notebooks/
 │   └── dengue_forecasting_model.ipynb
 ├── src/
@@ -226,21 +245,37 @@ official declaration process.
 
 ### Training and prediction policy
 
-The pipeline trains two calibrated classifiers:
+The pipeline trains two model families for each data-availability scenario:
+
+- A calibrated classifier estimates outbreak probability and applies an alert
+  gate chosen on time-held-out data.
+- Three quantile regressors estimate P50, P80, and P90 weekly cases. P50 is the
+  main MAE forecast; P80 and P90 show progressively more cautious upper values.
+
+There are two variants of both model families:
 
 1. `weather_only`, which is always usable.
 2. `weather_plus_recent_cases`, which is used only when all eight exact prior
    official weeks are present. Otherwise the pipeline explicitly falls back to
    weather only.
 
+The recent-case regressors predict the change from the previous official count,
+which helps them follow the current epidemic level. The output includes a
+`case_forecast_reliability` field so the weather-only fallback cannot be
+mistaken for the stronger recent-case estimate. On held-out data, P80 covered
+68.8% of outcomes and P90 covered 76.0%, below their nominal targets; these
+upper estimates are therefore experimental rather than calibrated guarantees.
+
 The latest four weeks are considered provisional and cannot become retraining
 labels. Monthly retraining also waits for at least 13 newly finalized weeks.
-The candidate replaces the champion only if all four guardrails pass:
+The candidate replaces the champion only if every guardrail passes:
 
 - precision falls by no more than 0.03;
 - recall falls by no more than 0.03;
 - PR-AUC falls by no more than 0.02; and
-- Brier score rises by no more than 0.02.
+- Brier score rises by no more than 0.02;
+- case MAE rises by no more than 10% for either data-availability variant; and
+- outbreak-week MAE rises by no more than 15% for either variant.
 
 This is scheduled retraining, not an uncontrolled model that continuously
 changes itself after every prediction.
