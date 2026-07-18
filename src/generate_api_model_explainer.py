@@ -83,6 +83,8 @@ def _latest_live_predictions(
         "alert_gate",
         "outbreak_alert",
         "case_data_age_weeks",
+        "case_report_anchor_week",
+        "case_report_age_weeks",
     ]
     return current[keep].sort_values("lead_weeks").to_dict(orient="records")
 
@@ -95,11 +97,16 @@ def build_explainer(output_path: Path = OUTPUT_PATH) -> Path:
     predictions = pd.read_csv(PREDICTIONS_PATH)
 
     variants = set(validation["forecast_variant"])
-    expected = {"weather_only", "weather_plus_recent_cases"}
+    expected = {
+        "weather_only",
+        "weather_plus_delayed_cases",
+        "weather_plus_recent_cases",
+    }
     if variants != expected:
         raise ValueError(f"Unexpected validation variants: {sorted(variants)}")
     if validation.groupby("forecast_variant").size().to_dict() != {
         "weather_only": 125,
+        "weather_plus_delayed_cases": 125,
         "weather_plus_recent_cases": 125,
     }:
         raise ValueError("Explainer expects 125 held-out rows per champion variant")

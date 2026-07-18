@@ -21,11 +21,14 @@ from official_case_data import (  # noqa: E402
     merge_case_snapshot,
     normalize_puerto_rico_daily_cases,
 )
+from continuous_pipeline import champion_metadata_is_compatible  # noqa: E402
 from puerto_rico_operational import (  # noqa: E402
     CaseForecastBundle,
     _case_forecast_metrics,
+    add_delayed_health_features,
     evaluate_promotion,
     finalized_cases,
+    live_delayed_health_features,
     spatially_aggregate_daily_weather,
 )
 
@@ -46,6 +49,7 @@ class OfficialCaseDataTests(unittest.TestCase):
                 "diagnosticDate": day.date().isoformat(),
                 "totalCasesPcrCount": 2,
                 "totalCasesIgMCount": 1,
+                "totalHospitalizedCount": 1,
             }
             for day in dates
         ]
@@ -68,6 +72,7 @@ class OfficialCaseDataTests(unittest.TestCase):
                 "total_cases": [10],
                 "pcr_cases": [7],
                 "igm_cases": [3],
+                "hospitalized_cases": [2],
                 "complete_week": [True],
                 "source_file_id": ["old"],
                 "source_publication_date": ["2026-02-01"],
@@ -97,6 +102,7 @@ class OfficialCaseDataTests(unittest.TestCase):
                 "total_cases": [10],
                 "pcr_cases": [7],
                 "igm_cases": [3],
+                "hospitalized_cases": [2],
                 "complete_week": [True],
                 "source_file_id": ["same-file"],
                 "source_publication_date": ["2026-02-01"],
@@ -127,6 +133,7 @@ class OfficialCaseDataTests(unittest.TestCase):
                 "total_cases": [10],
                 "pcr_cases": [7],
                 "igm_cases": [3],
+                "hospitalized_cases": [2],
                 "complete_week": [True],
                 "source_file_id": ["same-file"],
                 "source_publication_date": ["2026-02-01"],
@@ -148,9 +155,94 @@ class OfficialCaseDataTests(unittest.TestCase):
         self.assertEqual(int(stored.loc[0, "pcr_cases"]), 6)
         self.assertEqual(int(stored.loc[0, "igm_cases"]), 4)
 
+    def test_hospitalization_revision_is_audited_even_when_cases_do_not_change(self) -> None:
+        snapshot = pd.DataFrame(
+            {
+                "geography": ["pr"],
+                "week_start_date": [pd.Timestamp("2026-01-05")],
+                "total_cases": [10],
+                "pcr_cases": [7],
+                "igm_cases": [3],
+                "hospitalized_cases": [2],
+                "complete_week": [True],
+                "source_file_id": ["same-file"],
+                "source_publication_date": ["2026-02-01"],
+                "retrieved_at_utc": ["2026-02-02T00:00:00+00:00"],
+                "source_page": ["official"],
+            }
+        )
+        revised = snapshot.copy()
+        revised["hospitalized_cases"] = 4
+
+        with tempfile.TemporaryDirectory() as directory:
+            current = Path(directory) / "current.csv"
+            revisions = Path(directory) / "revisions.csv"
+            merge_case_snapshot(snapshot, current, revisions)
+            changes = merge_case_snapshot(revised, current, revisions)
+
+        self.assertEqual(int(changes.loc[0, "old_hospitalized_cases"]), 2)
+        self.assertEqual(int(changes.loc[0, "new_hospitalized_cases"]), 4)
+        self.assertEqual(changes.loc[0, "change_type"], "revision")
+
 
 class PuertoRicoOperationalTests(unittest.TestCase):
     """Protect geographic coverage, label delay, and promotion policy."""
+
+    def test_champion_compatibility_requires_both_schema_versions(self) -> None:
+        current = {
+            "model_schema_version": 4,
+            "case_forecast_schema_version": 5,
+        }
+        self.assertTrue(champion_metadata_is_compatible(current))
+        self.assertFalse(
+            champion_metadata_is_compatible(
+                {**current, "case_forecast_schema_version": 4}
+            )
+        )
+
+    def test_delayed_features_use_the_report_anchor_not_the_target_lag_one(self) -> None:
+        starts = pd.date_range("2026-01-05", periods=20, freq="7D")
+        cases = pd.DataFrame(
+            {
+                "week_start_date": starts,
+                "total_cases": np.arange(100, 120, dtype=float),
+                "hospitalized_cases": np.arange(10, 30, dtype=float),
+            }
+        )
+
+        featured = add_delayed_health_features(cases, [8])
+        target = featured[featured["week_start_date"] == starts[15]].iloc[0]
+
+        self.assertEqual(target["delayed_cases_latest"], 107.0)
+        self.assertEqual(target["delayed_cases_lag_1"], 106.0)
+        self.assertEqual(target["delayed_hospitalized_latest"], 17.0)
+        self.assertEqual(target["report_age_weeks"], 8.0)
+
+    def test_live_delayed_features_require_contiguous_history_and_report_age(self) -> None:
+        target = pd.Timestamp("2026-07-13")
+        anchor = target - pd.Timedelta(weeks=8)
+        starts = [anchor - pd.Timedelta(weeks=lag) for lag in range(7, -1, -1)]
+        cases = pd.DataFrame(
+            {
+                "week_start_date": starts,
+                "total_cases": np.arange(1, 9, dtype=float),
+                "hospitalized_cases": np.arange(0, 8, dtype=float),
+            }
+        )
+
+        result = live_delayed_health_features(cases, target, 4, 12)
+        self.assertIsNotNone(result)
+        assert result is not None
+        features, selected_anchor = result
+        self.assertEqual(selected_anchor, anchor)
+        self.assertEqual(features["delayed_cases_latest"], 8.0)
+        self.assertEqual(features["delayed_cases_lag_1"], 7.0)
+        self.assertEqual(features["report_age_weeks"], 8.0)
+
+        missing_week = cases.drop(index=4)
+        self.assertIsNone(
+            live_delayed_health_features(missing_week, target, 4, 12)
+        )
 
     def test_case_forecast_bundle_enforces_nonnegative_ordered_quantiles(self) -> None:
         class ConstantModel:
@@ -199,6 +291,43 @@ class PuertoRicoOperationalTests(unittest.TestCase):
 
         self.assertEqual(forecast, {"p50": 35.0, "p80": 42.0, "p90": 48.0})
 
+    def test_case_forecast_bundle_shrinks_uncertain_delayed_residuals(self) -> None:
+        class ConstantResidualModel:
+            def predict(self, frame: pd.DataFrame) -> np.ndarray:
+                return np.array([20.0] * len(frame))
+
+        bundle = CaseForecastBundle(
+            models={quantile: ConstantResidualModel() for quantile in (0.5, 0.8, 0.9)},
+            feature_columns=["delayed_cases_latest"],
+            validation_metrics={},
+            validation_predictions=[],
+            baseline_column="delayed_cases_latest",
+            residual_scales={0.5: 0.0, 0.8: 0.5, 0.9: 1.0},
+        )
+
+        forecast = bundle.predict({"delayed_cases_latest": 40.0})
+
+        self.assertEqual(forecast, {"p50": 40.0, "p80": 50.0, "p90": 60.0})
+
+    def test_case_forecast_bundle_keeps_calibrated_upper_range(self) -> None:
+        class ZeroResidualModel:
+            def predict(self, frame: pd.DataFrame) -> np.ndarray:
+                return np.zeros(len(frame))
+
+        bundle = CaseForecastBundle(
+            models={quantile: ZeroResidualModel() for quantile in (0.5, 0.8, 0.9)},
+            feature_columns=["delayed_cases_latest"],
+            validation_metrics={},
+            validation_predictions=[],
+            baseline_column="delayed_cases_latest",
+            residual_scales={0.5: 0.0, 0.8: 0.0, 0.9: 0.0},
+            upper_offsets={0.8: 12.0, 0.9: 25.0},
+        )
+
+        forecast = bundle.predict({"delayed_cases_latest": 40.0})
+
+        self.assertEqual(forecast, {"p50": 40.0, "p80": 52.0, "p90": 65.0})
+
     def test_case_forecast_metrics_separate_normal_and_outbreak_mae(self) -> None:
         predictions = pd.DataFrame(
             {
@@ -231,7 +360,11 @@ class PuertoRicoOperationalTests(unittest.TestCase):
                         "temperature_2m_max": [25 + point, 26 + point],
                         "temperature_2m_min": [15 - point, 16 - point],
                         "precipitation_sum": [point, point + 1],
+                        "rain_sum": [point, point + 1],
+                        "precipitation_hours": [point + 1, point + 2],
                         "relative_humidity_2m_mean": [70 + point, 71 + point],
+                        "dew_point_2m_mean": [17 + point, 18 + point],
+                        "soil_moisture_0_to_7cm_mean": [0.2 + point / 100] * 2,
                         "et0_fao_evapotranspiration": [1 + point, 2 + point],
                         "weather_source": f"point-{point}",
                         "weather_point": f"point-{point}",
@@ -323,6 +456,7 @@ class PuertoRicoOperationalTests(unittest.TestCase):
             "weather_plus_recent_cases_case_forecast_metrics": {
                 "mae": 10.0,
                 "outbreak_week_mae": 12.0,
+                "persistence_mae": 11.0,
             },
         }
         config = {
@@ -361,6 +495,7 @@ class PuertoRicoOperationalTests(unittest.TestCase):
             "weather_plus_recent_cases_case_forecast_metrics": {
                 "mae": 10.0,
                 "outbreak_week_mae": 12.0,
+                "persistence_mae": 11.0,
             },
         }
         candidate = {

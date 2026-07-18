@@ -4,6 +4,11 @@
   "minimum_new_finalized_weeks": 13,
   "target_recall": 0.8,
   "prediction_weeks_ahead": 1,
+  "delayed_case_model": {
+    "minimum_report_age_weeks": 4,
+    "maximum_report_age_weeks": 12,
+    "validation_report_age_weeks": 8
+  },
   "puerto_rico": {
     "catalog_id": "cc2f8668-991c-428a-a58b-9a9f89905bb0",
     "timezone": "America/Puerto_Rico",
@@ -22,6 +27,7 @@
     "pr_auc_tolerance": 0.02,
     "brier_tolerance": 0.02,
     "case_mae_relative_tolerance": 0.10,
-    "outbreak_mae_relative_tolerance": 0.15
+    "outbreak_mae_relative_tolerance": 0.15,
+    "persistence_relative_tolerance": 0.05
   }
 }

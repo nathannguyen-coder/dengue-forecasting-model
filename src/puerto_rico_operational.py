@@ -67,9 +67,37 @@ from near_realtime_outbreak_detection import (
 )
 
 
-MODEL_SCHEMA_VERSION = 3
-CASE_FORECAST_SCHEMA_VERSION = 1
+MODEL_SCHEMA_VERSION = 4
+CASE_FORECAST_SCHEMA_VERSION = 5
 CASE_QUANTILES = (0.50, 0.80, 0.90)
+
+# Exact-case models can use only values reported before the target week.  The
+# hospitalization rate is calculated over four complete lagged weeks because a
+# single-day or single-week rate would be unnecessarily noisy.
+HOSPITAL_FEATURE_COLUMNS = [
+    "hospitalized_lag_1",
+    "hospitalized_lag_2",
+    "hospitalized_mean_4",
+    "hospitalization_rate_mean_4",
+]
+EXACT_HEALTH_FEATURE_COLUMNS = CASE_FEATURE_COLUMNS + HOSPITAL_FEATURE_COLUMNS
+
+# The delayed model anchors every feature to the latest report that genuinely
+# existed at forecast time.  ``report_age_weeks`` tells the model how far that
+# anchor is from the week being predicted.
+DELAYED_HEALTH_FEATURE_COLUMNS = [
+    "delayed_cases_latest",
+    "delayed_cases_lag_1",
+    "delayed_cases_lag_2",
+    "delayed_cases_lag_4",
+    "delayed_cases_mean_4",
+    "delayed_cases_mean_8",
+    "delayed_cases_change_1",
+    "delayed_hospitalized_latest",
+    "delayed_hospitalized_mean_4",
+    "delayed_hospitalization_rate_mean_4",
+    "report_age_weeks",
+]
 PREDICTION_COLUMNS = [
     "geography",
     "geography_name",
@@ -105,6 +133,8 @@ PREDICTION_COLUMNS = [
     "case_source_publication_date",
     "latest_case_week",
     "case_data_age_weeks",
+    "case_report_anchor_week",
+    "case_report_age_weeks",
     "weather_days_available",
     "forecast_input_days",
     "weather_sources",
@@ -137,6 +167,8 @@ class CaseForecastBundle:
     validation_metrics: dict[str, float | None]
     validation_predictions: list[dict[str, Any]]
     baseline_column: str | None = None
+    residual_scales: dict[float, float] | None = None
+    upper_offsets: dict[float, float] | None = None
 
     def predict(self, feature_row: pd.Series | dict[str, Any]) -> dict[str, float]:
         """Return nonnegative, monotonically ordered P50/P80/P90 case forecasts."""
@@ -147,10 +179,19 @@ class CaseForecastBundle:
             if self.baseline_column is not None
             else 0.0
         )
+        scales = self.residual_scales or {q: 1.0 for q in CASE_QUANTILES}
         raw = [
-            max(0.0, baseline + float(self.models[q].predict(matrix)[0]))
+            max(
+                0.0,
+                baseline
+                + float(scales.get(q, 1.0))
+                * float(self.models[q].predict(matrix)[0]),
+            )
             for q in CASE_QUANTILES
         ]
+        offsets = self.upper_offsets or {}
+        raw[1] = max(raw[1], raw[0] + float(offsets.get(0.80, 0.0)))
+        raw[2] = max(raw[2], raw[0] + float(offsets.get(0.90, 0.0)))
         ordered = np.maximum.accumulate(raw)
         return {
             "p50": float(ordered[0]),
@@ -181,6 +222,13 @@ def load_official_cases(path: Path, geography: str = "pr") -> pd.DataFrame:
     frame["weekofyear"] = frame["week_start_date"].dt.isocalendar().week.astype(int)
     frame["city"] = geography
     frame["total_cases"] = pd.to_numeric(frame["total_cases"], errors="raise")
+    if "hospitalized_cases" not in frame:
+        raise ValueError(
+            "Official case table predates the hospitalization schema; run ingest again"
+        )
+    frame["hospitalized_cases"] = pd.to_numeric(
+        frame["hospitalized_cases"], errors="raise"
+    )
     return frame.sort_values("week_start_date").reset_index(drop=True)
 
 
@@ -192,6 +240,190 @@ def finalized_cases(cases: pd.DataFrame, as_of: date, stabilization_weeks: int) 
     if finalized.empty:
         raise ValueError("No official case weeks are old enough to be finalized")
     return finalized
+
+
+def add_historical_health_features(cases: pd.DataFrame) -> pd.DataFrame:
+    """Add exact past-case and hospitalization features for model training.
+
+    Every feature is shifted by at least one week.  The target week's cases or
+    hospitalizations therefore never leak into the row being predicted.
+    """
+
+    frame = add_historical_case_features(cases)
+    hospitalized = frame["hospitalized_cases"].astype(float)
+    cases_shifted = frame["total_cases"].astype(float).shift(1)
+    hospitalized_shifted = hospitalized.shift(1)
+
+    frame["hospitalized_lag_1"] = hospitalized.shift(1)
+    frame["hospitalized_lag_2"] = hospitalized.shift(2)
+    frame["hospitalized_mean_4"] = hospitalized_shifted.rolling(
+        4, min_periods=4
+    ).mean()
+    case_sum_4 = cases_shifted.rolling(4, min_periods=4).sum()
+    hospital_sum_4 = hospitalized_shifted.rolling(4, min_periods=4).sum()
+    frame["hospitalization_rate_mean_4"] = hospital_sum_4 / case_sum_4.replace(
+        0, np.nan
+    )
+    # Zero cases and zero hospitalizations describe a real zero-burden window.
+    frame.loc[
+        (case_sum_4 == 0) & (hospital_sum_4 == 0),
+        "hospitalization_rate_mean_4",
+    ] = 0.0
+    return frame
+
+
+def add_delayed_health_features(
+    cases: pd.DataFrame,
+    report_delays: range | list[int] | tuple[int, ...],
+) -> pd.DataFrame:
+    """Simulate what historical forecasts knew under several report delays.
+
+    A target row is copied once for each configured delay.  For an eight-week
+    delay, for example, ``delayed_cases_latest`` is the true count from t-8,
+    never t-1.  Training across a small delay range makes one model usable as
+    the live data age changes; headline validation later selects only the
+    configured eight-week scenario so each target week is counted once.
+    """
+
+    base = cases.sort_values("week_start_date").copy()
+    parts: list[pd.DataFrame] = []
+    for raw_delay in report_delays:
+        delay = int(raw_delay)
+        if delay < 1:
+            raise ValueError("Case reporting delay must be at least one week")
+
+        frame = base.copy()
+        latest_cases = base["total_cases"].astype(float).shift(delay)
+        latest_hospitalized = base["hospitalized_cases"].astype(float).shift(delay)
+        frame["delayed_cases_latest"] = latest_cases
+        frame["delayed_cases_lag_1"] = base["total_cases"].astype(float).shift(
+            delay + 1
+        )
+        frame["delayed_cases_lag_2"] = base["total_cases"].astype(float).shift(
+            delay + 2
+        )
+        frame["delayed_cases_lag_4"] = base["total_cases"].astype(float).shift(
+            delay + 4
+        )
+        frame["delayed_cases_mean_4"] = latest_cases.rolling(
+            4, min_periods=4
+        ).mean()
+        frame["delayed_cases_mean_8"] = latest_cases.rolling(
+            8, min_periods=8
+        ).mean()
+        frame["delayed_cases_change_1"] = (
+            frame["delayed_cases_latest"] - frame["delayed_cases_lag_1"]
+        )
+        frame["delayed_hospitalized_latest"] = latest_hospitalized
+        frame["delayed_hospitalized_mean_4"] = latest_hospitalized.rolling(
+            4, min_periods=4
+        ).mean()
+        delayed_cases_sum = latest_cases.rolling(4, min_periods=4).sum()
+        delayed_hospital_sum = latest_hospitalized.rolling(4, min_periods=4).sum()
+        frame["delayed_hospitalization_rate_mean_4"] = (
+            delayed_hospital_sum / delayed_cases_sum.replace(0, np.nan)
+        )
+        frame.loc[
+            (delayed_cases_sum == 0) & (delayed_hospital_sum == 0),
+            "delayed_hospitalization_rate_mean_4",
+        ] = 0.0
+        frame["report_age_weeks"] = float(delay)
+        parts.append(frame)
+
+    return pd.concat(parts, ignore_index=True).sort_values(
+        ["week_start_date", "report_age_weeks"]
+    )
+
+
+def live_exact_health_features(
+    recent: pd.DataFrame, target_week_start: pd.Timestamp
+) -> dict[str, float] | None:
+    """Return exact case plus hospital lags only when all source weeks exist."""
+
+    case_features = live_case_features(recent, target_week_start)
+    if case_features is None or "hospitalized_cases" not in recent:
+        return None
+
+    indexed = recent.set_index("week_start_date")
+    required = [
+        target_week_start - pd.Timedelta(weeks=lag) for lag in range(1, 5)
+    ]
+    if any(value not in indexed.index for value in required):
+        return None
+    hospitals = indexed.loc[required, "hospitalized_cases"].astype(float)
+    cases = indexed.loc[required, "total_cases"].astype(float)
+    if hospitals.isna().any() or cases.isna().any():
+        return None
+    case_total = float(cases.sum())
+    hospital_total = float(hospitals.sum())
+    hospitalization_rate = hospital_total / case_total if case_total else 0.0
+    return {
+        **case_features,
+        "hospitalized_lag_1": float(hospitals.iloc[0]),
+        "hospitalized_lag_2": float(hospitals.iloc[1]),
+        "hospitalized_mean_4": float(hospitals.mean()),
+        "hospitalization_rate_mean_4": hospitalization_rate,
+    }
+
+
+def live_delayed_health_features(
+    recent: pd.DataFrame,
+    target_week_start: pd.Timestamp,
+    minimum_age_weeks: int,
+    maximum_age_weeks: int,
+) -> tuple[dict[str, float], pd.Timestamp] | None:
+    """Anchor delayed features to the newest genuinely available report.
+
+    The function requires eight contiguous weeks ending at the report anchor.
+    It does not fill missing surveillance weeks or pretend that an old value is
+    a t-1 lag.  The returned anchor date is written beside every live forecast.
+    """
+
+    if recent.empty or "hospitalized_cases" not in recent:
+        return None
+    available = recent[
+        pd.to_datetime(recent["week_start_date"]) < target_week_start
+    ].copy()
+    if available.empty:
+        return None
+    anchor = pd.Timestamp(available["week_start_date"].max()).normalize()
+    age = (target_week_start - anchor).days / 7
+    if age != int(age) or not minimum_age_weeks <= age <= maximum_age_weeks:
+        return None
+
+    indexed = available.set_index("week_start_date")
+    required = [anchor - pd.Timedelta(weeks=lag) for lag in range(0, 8)]
+    if any(value not in indexed.index for value in required):
+        return None
+    history = indexed.loc[required, ["total_cases", "hospitalized_cases"]].astype(
+        float
+    )
+    if history.isna().any().any():
+        return None
+
+    latest_cases = float(history.iloc[0]["total_cases"])
+    latest_hospitalized = float(history.iloc[0]["hospitalized_cases"])
+    case_total_4 = float(history.iloc[:4]["total_cases"].sum())
+    hospital_total_4 = float(history.iloc[:4]["hospitalized_cases"].sum())
+    features = {
+        "delayed_cases_latest": latest_cases,
+        "delayed_cases_lag_1": float(history.iloc[1]["total_cases"]),
+        "delayed_cases_lag_2": float(history.iloc[2]["total_cases"]),
+        "delayed_cases_lag_4": float(history.iloc[4]["total_cases"]),
+        "delayed_cases_mean_4": float(history.iloc[:4]["total_cases"].mean()),
+        "delayed_cases_mean_8": float(history["total_cases"].mean()),
+        "delayed_cases_change_1": latest_cases
+        - float(history.iloc[1]["total_cases"]),
+        "delayed_hospitalized_latest": latest_hospitalized,
+        "delayed_hospitalized_mean_4": float(
+            history.iloc[:4]["hospitalized_cases"].mean()
+        ),
+        "delayed_hospitalization_rate_mean_4": (
+            hospital_total_4 / case_total_4 if case_total_4 else 0.0
+        ),
+        "report_age_weeks": float(age),
+    }
+    return features, anchor
 
 
 def _point_config(point: dict[str, Any], timezone_name: str) -> CityConfig:
@@ -253,7 +485,11 @@ def spatially_aggregate_daily_weather(
         temperature_2m_max=("temperature_2m_max", "max"),
         temperature_2m_min=("temperature_2m_min", "min"),
         precipitation_sum=("precipitation_sum", "mean"),
+        rain_sum=("rain_sum", "mean"),
+        precipitation_hours=("precipitation_hours", "mean"),
         relative_humidity_2m_mean=("relative_humidity_2m_mean", "mean"),
+        dew_point_2m_mean=("dew_point_2m_mean", "mean"),
+        soil_moisture_0_to_7cm_mean=("soil_moisture_0_to_7cm_mean", "mean"),
         et0_fao_evapotranspiration=("et0_fao_evapotranspiration", "mean"),
     )
     grouped["point_count"] = grouped["date"].map(available).fillna(0).astype(int)
@@ -364,6 +600,8 @@ def _case_forecaster_to_payload(bundle: CaseForecastBundle) -> dict[str, Any]:
         "validation_metrics": bundle.validation_metrics,
         "validation_predictions": bundle.validation_predictions,
         "baseline_column": bundle.baseline_column,
+        "residual_scales": bundle.residual_scales,
+        "upper_offsets": bundle.upper_offsets,
     }
 
 
@@ -376,6 +614,16 @@ def _case_forecaster_from_payload(payload: dict[str, Any]) -> CaseForecastBundle
         validation_metrics=dict(payload["validation_metrics"]),
         validation_predictions=list(payload.get("validation_predictions", [])),
         baseline_column=payload.get("baseline_column"),
+        residual_scales={
+            float(key): float(value)
+            for key, value in (payload.get("residual_scales") or {}).items()
+        }
+        or None,
+        upper_offsets={
+            float(key): float(value)
+            for key, value in (payload.get("upper_offsets") or {}).items()
+        }
+        or None,
     )
 
 
@@ -393,7 +641,9 @@ def _fit_quantile_regressor(quantile: float) -> HistGradientBoostingRegressor:
     )
 
 
-def _case_forecast_metrics(predictions: pd.DataFrame) -> dict[str, float | None]:
+def _case_forecast_metrics(
+    predictions: pd.DataFrame, persistence_column: str = "cases_lag_1"
+) -> dict[str, float | None]:
     """Summarize point error, upper-quantile coverage, and threshold usefulness."""
 
     actual = predictions["actual_cases"].astype(float)
@@ -428,8 +678,127 @@ def _case_forecast_metrics(predictions: pd.DataFrame) -> dict[str, float | None]
             recall_score(outbreak, threshold_signal, zero_division=0)
         ),
         "persistence_mae": float(
-            mean_absolute_error(actual, predictions["cases_lag_1"].astype(float))
+            mean_absolute_error(actual, predictions[persistence_column].astype(float))
         ),
+    }
+
+
+def _calibrate_residual_scales(
+    available_training: pd.DataFrame,
+    feature_columns: list[str],
+    baseline_column: str,
+    validation_filter: tuple[str, float] | None,
+) -> dict[float, float]:
+    """Choose conservative residual sizes on a later, internal time split.
+
+    A residual model predicts how far the target may move from the latest known
+    case count.  Older reports invite larger but less certain corrections.  To
+    prevent those corrections from making MAE worse than simply carrying the
+    report forward, this helper fits on earlier years and chooses one multiplier
+    on the newest available training year.  The outer validation year remains
+    untouched, so the reported score stays honest.
+    """
+
+    years = sorted(available_training["year"].astype(int).unique())
+    if len(years) < 3:
+        return {quantile: 1.0 for quantile in CASE_QUANTILES}
+    calibration_year = years[-1]
+    inner_train = available_training[
+        available_training["year"] < calibration_year
+    ].copy()
+    calibration = available_training[
+        available_training["year"] == calibration_year
+    ].copy()
+    if validation_filter is not None:
+        column, value = validation_filter
+        calibration = calibration[calibration[column] == value].copy()
+    if len(inner_train) < 100 or calibration.empty:
+        return {quantile: 1.0 for quantile in CASE_QUANTILES}
+
+    target = inner_train["total_cases"].astype(float) - inner_train[
+        baseline_column
+    ].astype(float)
+    calibration_actual = calibration["total_cases"].astype(float).to_numpy()
+    calibration_baseline = calibration[baseline_column].astype(float).to_numpy()
+    candidates = np.linspace(0.0, 1.5, 31)
+    scales: dict[float, float] = {}
+
+    for quantile in CASE_QUANTILES:
+        model = _fit_quantile_regressor(quantile)
+        model.fit(inner_train[feature_columns], target)
+        residual = model.predict(calibration[feature_columns])
+        scores: list[tuple[float, float]] = []
+        for scale in candidates:
+            prediction = np.maximum(0.0, calibration_baseline + scale * residual)
+            if quantile == 0.50:
+                loss = mean_absolute_error(calibration_actual, prediction)
+            else:
+                loss = mean_pinball_loss(
+                    calibration_actual, prediction, alpha=quantile
+                )
+            scores.append((float(loss), float(scale)))
+        # Prefer the smaller correction if two scales have indistinguishable
+        # loss; it is safer when the next outbreak differs from the last one.
+        scales[quantile] = min(scores, key=lambda item: (item[0], item[1]))[1]
+    return scales
+
+
+def _calibrate_upper_offsets(
+    available_training: pd.DataFrame,
+    feature_columns: list[str],
+    baseline_column: str | None,
+    validation_filter: tuple[str, float] | None,
+    residual_scales: dict[float, float],
+) -> dict[float, float]:
+    """Estimate time-safe P80/P90 cushions above the median forecast.
+
+    Independent quantile trees can collapse onto P50 when a recent calibration
+    year trends downward. The cushion pools expanding predictions from up to
+    three later years *inside* the available training period, never the outer
+    validation year, and preserves a useful range without leaking outcomes.
+    """
+
+    years = sorted(available_training["year"].astype(int).unique())
+    if len(years) < 3:
+        return {0.80: 0.0, 0.90: 0.0}
+    calibration_years = years[-min(3, len(years) - 2) :]
+    errors: list[np.ndarray] = []
+    for calibration_year in calibration_years:
+        inner_train = available_training[
+            available_training["year"] < calibration_year
+        ].copy()
+        calibration = available_training[
+            available_training["year"] == calibration_year
+        ].copy()
+        if validation_filter is not None:
+            column, value = validation_filter
+            calibration = calibration[calibration[column] == value].copy()
+        if len(inner_train) < 100 or calibration.empty:
+            continue
+
+        train_target = inner_train["total_cases"].astype(float)
+        if baseline_column is not None:
+            train_target = train_target - inner_train[baseline_column].astype(float)
+            calibration_baseline = calibration[baseline_column].astype(float).to_numpy()
+        else:
+            calibration_baseline = np.zeros(len(calibration), dtype=float)
+        median_model = _fit_quantile_regressor(0.50)
+        median_model.fit(inner_train[feature_columns], train_target)
+        median_prediction = np.maximum(
+            0.0,
+            calibration_baseline
+            + residual_scales.get(0.50, 1.0)
+            * median_model.predict(calibration[feature_columns]),
+        )
+        errors.append(
+            calibration["total_cases"].astype(float).to_numpy() - median_prediction
+        )
+    if not errors:
+        return {0.80: 0.0, 0.90: 0.0}
+    upper_error = np.concatenate(errors)
+    return {
+        quantile: max(0.0, float(np.quantile(upper_error, quantile)))
+        for quantile in (0.80, 0.90)
     }
 
 
@@ -439,6 +808,8 @@ def fit_time_aware_case_forecaster(
     variant: str,
     baseline_column: str | None = None,
     n_validation_years: int = 4,
+    validation_filter: tuple[str, float] | None = None,
+    fallback_to_persistence: bool = False,
 ) -> CaseForecastBundle:
     """Fit P50/P80/P90 case models with expanding, later-year validation.
 
@@ -446,7 +817,7 @@ def fit_time_aware_case_forecaster(
     years. The case-aware variant is a conditional evaluation: it uses actual
     earlier case weeks only because live routing selects this variant solely
     when those exact reports exist. When they do not exist, live scoring uses
-    the independently validated weather-only forecaster instead.
+    the independently validated delayed-case or weather-only forecaster.
     """
 
     frame = training_frame.sort_values("week_start_date").copy()
@@ -464,13 +835,30 @@ def fit_time_aware_case_forecaster(
         validation = frame[
             (frame["year"] == validation_year) & frame["outbreak_label"].notna()
         ].copy()
+        if validation_filter is not None:
+            column, value = validation_filter
+            validation = validation[validation[column] == value].copy()
         if len(train) < 100 or validation.empty:
             continue
 
         fold_predictions: list[np.ndarray] = []
         train_target = train["total_cases"].astype(float)
+        fold_scales = {quantile: 1.0 for quantile in CASE_QUANTILES}
         if baseline_column is not None:
             train_target = train_target - train[baseline_column].astype(float)
+            fold_scales = _calibrate_residual_scales(
+                train,
+                feature_columns,
+                baseline_column,
+                validation_filter,
+            )
+        fold_upper_offsets = _calibrate_upper_offsets(
+            train,
+            feature_columns,
+            baseline_column,
+            validation_filter,
+            fold_scales,
+        )
 
         for quantile in CASE_QUANTILES:
             model = _fit_quantile_regressor(quantile)
@@ -484,13 +872,20 @@ def fit_time_aware_case_forecaster(
                 np.maximum(
                     0.0,
                     validation_baseline
-                    + model.predict(validation[feature_columns]),
+                    + fold_scales[quantile]
+                    * model.predict(validation[feature_columns]),
                 )
             )
 
         # Quantile models are fitted independently and can occasionally cross.
         # Sorting each row preserves the intended P50 <= P80 <= P90 contract.
         ordered = np.maximum.accumulate(np.column_stack(fold_predictions), axis=1)
+        ordered[:, 1] = np.maximum(
+            ordered[:, 1], ordered[:, 0] + fold_upper_offsets[0.80]
+        )
+        ordered[:, 2] = np.maximum(
+            ordered[:, 2], ordered[:, 0] + fold_upper_offsets[0.90]
+        )
         validation["predicted_cases_p50"] = ordered[:, 0]
         validation["predicted_cases_p80"] = ordered[:, 1]
         validation["predicted_cases_p90"] = ordered[:, 2]
@@ -498,14 +893,57 @@ def fit_time_aware_case_forecaster(
         validation["actual_outbreak"] = validation["outbreak_label"].astype(int)
         validation["outbreak_threshold"] = validation["outbreak_threshold"].astype(float)
         validation["forecast_variant"] = variant
+        validation["_upper_offset_p80"] = fold_upper_offsets[0.80]
+        validation["_upper_offset_p90"] = fold_upper_offsets[0.90]
         held_out_parts.append(validation)
 
     if not held_out_parts:
         raise ValueError("Unable to create time-held-out case-count predictions")
     held_out = pd.concat(held_out_parts, ignore_index=True).sort_values("week_start_date")
-    metrics = _case_forecast_metrics(held_out)
+    persistence_column = baseline_column or "cases_lag_1"
+    used_persistence_fallback = False
+    if fallback_to_persistence and baseline_column is not None:
+        model_mae = mean_absolute_error(
+            held_out["actual_cases"], held_out["predicted_cases_p50"]
+        )
+        persistence_mae = mean_absolute_error(
+            held_out["actual_cases"], held_out[persistence_column]
+        )
+        if model_mae > persistence_mae:
+            # P50 is the MAE-focused decision.  If the time-held-out residual
+            # correction cannot beat the available report itself, keep that
+            # report as P50 instead of shipping a demonstrably harmful change.
+            held_out["predicted_cases_p50"] = held_out[persistence_column]
+            held_out["predicted_cases_p80"] = np.maximum(
+                held_out["predicted_cases_p80"],
+                held_out["predicted_cases_p50"] + held_out["_upper_offset_p80"],
+            )
+            held_out["predicted_cases_p90"] = np.maximum(
+                held_out["predicted_cases_p90"],
+                held_out["predicted_cases_p50"] + held_out["_upper_offset_p90"],
+            )
+            used_persistence_fallback = True
+    metrics = _case_forecast_metrics(held_out, persistence_column)
+    metrics["p50_used_persistence_fallback"] = used_persistence_fallback
 
     final_models: dict[float, HistGradientBoostingRegressor] = {}
+    final_scales = {quantile: 1.0 for quantile in CASE_QUANTILES}
+    if baseline_column is not None:
+        final_scales = _calibrate_residual_scales(
+            frame,
+            feature_columns,
+            baseline_column,
+            validation_filter,
+        )
+        if used_persistence_fallback:
+            final_scales[0.50] = 0.0
+    final_upper_offsets = _calibrate_upper_offsets(
+        frame,
+        feature_columns,
+        baseline_column,
+        validation_filter,
+        final_scales,
+    )
     for quantile in CASE_QUANTILES:
         model = _fit_quantile_regressor(quantile)
         final_target = frame["total_cases"].astype(float)
@@ -536,6 +974,8 @@ def fit_time_aware_case_forecaster(
         validation_metrics=metrics,
         validation_predictions=validation_records.to_dict(orient="records"),
         baseline_column=baseline_column,
+        residual_scales=final_scales,
+        upper_offsets=final_upper_offsets,
     )
 
 
@@ -555,14 +995,24 @@ def train_candidate(
     )
     weather_features = add_weather_features(weekly_weather)
     labeled = add_expanding_outbreak_labels(finalized)
-    cases_with_lags = add_historical_case_features(finalized)
+    health_with_lags = add_historical_health_features(finalized)
+    delay_policy = config["delayed_case_model"]
+    minimum_delay = int(delay_policy["minimum_report_age_weeks"])
+    maximum_delay = int(delay_policy["maximum_report_age_weeks"])
+    validation_delay = int(delay_policy["validation_report_age_weeks"])
+    if not minimum_delay <= validation_delay <= maximum_delay:
+        raise ValueError("Delayed-case validation age must be inside the training range")
+    delayed_health = add_delayed_health_features(
+        finalized, range(minimum_delay, maximum_delay + 1)
+    )
+
     classifier_training = labeled.merge(
         weather_features[["week_start_date"] + weather_feature_columns()],
         on="week_start_date",
         how="inner",
         validate="one_to_one",
     ).merge(
-        cases_with_lags[["week_start_date"] + CASE_FEATURE_COLUMNS],
+        health_with_lags[["week_start_date"] + EXACT_HEALTH_FEATURE_COLUMNS],
         on="week_start_date",
         how="left",
         validate="one_to_one",
@@ -577,11 +1027,28 @@ def train_candidate(
         weather_columns,
         target_recall=float(config["target_recall"]),
     )
-    case_training = classifier_training.dropna(subset=CASE_FEATURE_COLUMNS)
+    case_training = classifier_training.dropna(subset=EXACT_HEALTH_FEATURE_COLUMNS)
     case_detector = fit_time_aware_detector(
         case_training,
-        weather_columns + CASE_FEATURE_COLUMNS,
+        weather_columns + EXACT_HEALTH_FEATURE_COLUMNS,
         target_recall=float(config["target_recall"]),
+    )
+    delayed_classifier_training = labeled.merge(
+        weather_features[["week_start_date"] + weather_columns],
+        on="week_start_date",
+        how="inner",
+        validate="one_to_one",
+    ).merge(
+        delayed_health[["week_start_date"] + DELAYED_HEALTH_FEATURE_COLUMNS],
+        on="week_start_date",
+        how="left",
+        validate="one_to_many",
+    ).dropna(subset=weather_columns + DELAYED_HEALTH_FEATURE_COLUMNS + ["outbreak_label"])
+    delayed_detector = fit_time_aware_detector(
+        delayed_classifier_training,
+        weather_columns + DELAYED_HEALTH_FEATURE_COLUMNS,
+        target_recall=float(config["target_recall"]),
+        validation_filter=("report_age_weeks", float(validation_delay)),
     )
 
     # Case-count forecasting can learn from the early baseline years even
@@ -589,15 +1056,10 @@ def train_candidate(
     # and thresholds are attached only where enough prior seasonal history
     # exists, and they are used solely to break validation MAE into normal and
     # outbreak weeks.
-    regression_training = finalized.merge(
+    regression_base = finalized.merge(
         weather_features[["week_start_date"] + weather_columns],
         on="week_start_date",
         how="inner",
-        validate="one_to_one",
-    ).merge(
-        cases_with_lags[["week_start_date"] + CASE_FEATURE_COLUMNS],
-        on="week_start_date",
-        how="left",
         validate="one_to_one",
     ).merge(
         labeled[
@@ -607,16 +1069,37 @@ def train_candidate(
         how="left",
         validate="one_to_one",
     )
+    regression_training = regression_base.merge(
+        health_with_lags[["week_start_date"] + EXACT_HEALTH_FEATURE_COLUMNS],
+        on="week_start_date",
+        how="left",
+        validate="one_to_one",
+    )
+    delayed_regression_training = regression_base.merge(
+        delayed_health[["week_start_date"] + DELAYED_HEALTH_FEATURE_COLUMNS],
+        on="week_start_date",
+        how="left",
+        validate="one_to_many",
+    )
     weather_case_forecaster = fit_time_aware_case_forecaster(
         regression_training,
         weather_columns,
         variant="weather_only",
     )
     recent_case_forecaster = fit_time_aware_case_forecaster(
-        regression_training.dropna(subset=CASE_FEATURE_COLUMNS),
-        weather_columns + CASE_FEATURE_COLUMNS,
+        regression_training.dropna(subset=EXACT_HEALTH_FEATURE_COLUMNS),
+        weather_columns + EXACT_HEALTH_FEATURE_COLUMNS,
         variant="weather_plus_recent_cases",
         baseline_column="cases_lag_1",
+        fallback_to_persistence=True,
+    )
+    delayed_case_forecaster = fit_time_aware_case_forecaster(
+        delayed_regression_training.dropna(subset=DELAYED_HEALTH_FEATURE_COLUMNS),
+        weather_columns + DELAYED_HEALTH_FEATURE_COLUMNS,
+        variant="weather_plus_delayed_cases",
+        baseline_column="delayed_cases_latest",
+        validation_filter=("report_age_weeks", float(validation_delay)),
+        fallback_to_persistence=True,
     )
 
     cutoff = pd.Timestamp(finalized["week_start_date"].max()).date().isoformat()
@@ -628,6 +1111,8 @@ def train_candidate(
         "case_total": int(finalized["total_cases"].sum()),
         "weather_points": config["puerto_rico"]["weather_points"],
         "target_recall": config["target_recall"],
+        "delayed_case_model": delay_policy,
+        "weather_features": weather_columns,
     }
     version = "pr-" + hashlib.sha256(
         json.dumps(fingerprint, sort_keys=True).encode("utf-8")
@@ -647,14 +1132,35 @@ def train_candidate(
         "outbreak_definition": "seasonal_prior_years_q75",
         "weather_only_metrics": weather_detector.validation_metrics,
         "weather_plus_recent_cases_metrics": case_detector.validation_metrics,
+        "weather_plus_delayed_cases_metrics": delayed_detector.validation_metrics,
         "weather_only_case_forecast_metrics": (
             weather_case_forecaster.validation_metrics
         ),
         "weather_plus_recent_cases_case_forecast_metrics": (
             recent_case_forecaster.validation_metrics
         ),
+        "weather_plus_delayed_cases_case_forecast_metrics": (
+            delayed_case_forecaster.validation_metrics
+        ),
         "weather_only_alert_gate": weather_detector.alert_gate,
         "weather_plus_recent_cases_alert_gate": case_detector.alert_gate,
+        "weather_plus_delayed_cases_alert_gate": delayed_detector.alert_gate,
+        "delayed_case_training_age_weeks": [minimum_delay, maximum_delay],
+        "delayed_case_validation_age_weeks": validation_delay,
+        "feature_manifest": {
+            "weather": weather_columns,
+            "exact_health": EXACT_HEALTH_FEATURE_COLUMNS,
+            "delayed_health": DELAYED_HEALTH_FEATURE_COLUMNS,
+        },
+        "case_forecast_residual_scales": {
+            "weather_plus_recent_cases": recent_case_forecaster.residual_scales,
+            "weather_plus_delayed_cases": delayed_case_forecaster.residual_scales,
+        },
+        "case_forecast_upper_offsets": {
+            "weather_only": weather_case_forecaster.upper_offsets,
+            "weather_plus_recent_cases": recent_case_forecaster.upper_offsets,
+            "weather_plus_delayed_cases": delayed_case_forecaster.upper_offsets,
+        },
     }
     thresholds = seasonal_threshold_table(finalized)[
         ["weekofyear", "outbreak_threshold"]
@@ -665,11 +1171,15 @@ def train_candidate(
         "metadata": metadata,
         "weather_detector": _detector_to_payload(weather_detector),
         "case_detector": _detector_to_payload(case_detector),
+        "delayed_case_detector": _detector_to_payload(delayed_detector),
         "weather_case_forecaster": _case_forecaster_to_payload(
             weather_case_forecaster
         ),
         "recent_case_forecaster": _case_forecaster_to_payload(
             recent_case_forecaster
+        ),
+        "delayed_case_forecaster": _case_forecaster_to_payload(
+            delayed_case_forecaster
         ),
         "seasonal_thresholds": thresholds,
     }
@@ -726,15 +1236,73 @@ def evaluate_promotion(
         )
         passed = passed and rule_passed
 
+    # Case-aware alert routes are also guarded once both the candidate and the
+    # champion contain their metrics.  A schema migration establishes the
+    # first baseline for a newly introduced route.
+    for variant in ("weather_plus_recent_cases", "weather_plus_delayed_cases"):
+        candidate_variant = candidate.get(f"{variant}_metrics")
+        champion_variant = champion.get(f"{variant}_metrics")
+        if candidate_variant is None and champion_variant is None:
+            continue
+        if candidate_variant is None:
+            reasons.append(f"{variant} classifier guardrails: fail (metrics missing)")
+            passed = False
+            continue
+        if champion_variant is None and schema_upgrade:
+            reasons.append(f"{variant} classifier guardrails: baseline established")
+            continue
+        if champion_variant is None:
+            reasons.append(f"{variant} classifier guardrails: fail (champion missing)")
+            passed = False
+            continue
+        variant_rules = {
+            "precision": candidate_variant["precision"]
+            >= champion_variant["precision"] - float(tolerances["precision_tolerance"]),
+            "recall": candidate_variant["recall"]
+            >= champion_variant["recall"] - float(tolerances["recall_tolerance"]),
+            "pr_auc": candidate_variant["pr_auc"]
+            >= champion_variant["pr_auc"] - float(tolerances["pr_auc_tolerance"]),
+            "brier": candidate_variant["brier"]
+            <= champion_variant["brier"] + float(tolerances["brier_tolerance"]),
+        }
+        for metric, rule_passed in variant_rules.items():
+            reasons.append(
+                f"{variant} {metric} guardrail: "
+                f"{'pass' if rule_passed else 'fail'} "
+                f"(candidate={candidate_variant[metric]:.4f}, "
+                f"champion={champion_variant[metric]:.4f})"
+            )
+            passed = passed and rule_passed
+
     # The first schema containing case forecasts establishes the MAE baseline.
-    # Later candidates must preserve both the always-available weather model
-    # and the stronger model used when exact recent reports are available.
+    # Later candidates must preserve the always-available weather model, the
+    # delayed-report bridge, and the strongest exact-recent-report model.
     case_metric_names = (
         "weather_only_case_forecast_metrics",
         "weather_plus_recent_cases_case_forecast_metrics",
+        "weather_plus_delayed_cases_case_forecast_metrics",
     )
     candidate_has_case_forecasts = candidate.get(case_metric_names[0]) is not None
     champion_has_case_forecasts = champion.get(case_metric_names[0]) is not None
+    persistence_tolerance = float(tolerances.get("persistence_relative_tolerance", 0.05))
+    for variant in ("weather_plus_recent_cases", "weather_plus_delayed_cases"):
+        candidate_case = candidate.get(f"{variant}_case_forecast_metrics")
+        if candidate_case is None:
+            continue
+        if candidate_case.get("persistence_mae") is None:
+            reasons.append(f"{variant} persistence guardrail: fail (metric missing)")
+            passed = False
+            continue
+        persistence_passed = candidate_case["mae"] <= candidate_case[
+            "persistence_mae"
+        ] * (1 + persistence_tolerance)
+        reasons.append(
+            f"{variant} persistence guardrail: "
+            f"{'pass' if persistence_passed else 'fail'} "
+            f"(model_mae={candidate_case['mae']:.4f}, "
+            f"persistence_mae={candidate_case['persistence_mae']:.4f})"
+        )
+        passed = passed and persistence_passed
     if candidate_has_case_forecasts and not champion_has_case_forecasts:
         reasons.append("case MAE guardrails: baselines established by this schema upgrade")
     elif champion_has_case_forecasts:
@@ -744,6 +1312,11 @@ def evaluate_promotion(
             variant = metadata_key.removesuffix("_case_forecast_metrics")
             candidate_case = candidate.get(metadata_key)
             champion_case = champion.get(metadata_key)
+            if candidate_case is None and champion_case is None:
+                continue
+            if candidate_case is not None and champion_case is None and schema_upgrade:
+                reasons.append(f"{variant} case MAE guardrails: baseline established")
+                continue
             if candidate_case is None or champion_case is None:
                 reasons.append(f"{variant} case MAE guardrails: fail (metrics missing)")
                 passed = False
@@ -814,6 +1387,9 @@ def promote_candidate(
             *artifact["recent_case_forecaster"].get(
                 "validation_predictions", []
             ),
+            *artifact["delayed_case_forecaster"].get(
+                "validation_predictions", []
+            ),
         ]
         if validation_rows:
             pd.DataFrame(validation_rows).sort_values(
@@ -863,11 +1439,17 @@ def score_champion(
     features = add_weather_features(weekly).set_index("week_start_date")
     weather_detector = _detector_from_payload(artifact["weather_detector"])
     case_detector = _detector_from_payload(artifact["case_detector"])
+    delayed_case_detector = _detector_from_payload(
+        artifact["delayed_case_detector"]
+    )
     weather_case_forecaster = _case_forecaster_from_payload(
         artifact["weather_case_forecaster"]
     )
     recent_case_forecaster = _case_forecaster_from_payload(
         artifact["recent_case_forecaster"]
+    )
+    delayed_case_forecaster = _case_forecaster_from_payload(
+        artifact["delayed_case_forecaster"]
     )
     thresholds = {
         int(row["weekofyear"]): float(row["outbreak_threshold"])
@@ -876,7 +1458,10 @@ def score_champion(
     metadata = artifact["metadata"]
     latest_case = pd.Timestamp(all_cases["week_start_date"].max())
     source_publication = str(all_cases["source_publication_date"].max())
-    recent = all_cases[["week_start_date", "total_cases"]].copy()
+    recent = all_cases[
+        ["week_start_date", "total_cases", "hospitalized_cases"]
+    ].copy()
+    delay_policy = config["delayed_case_model"]
 
     rows: list[dict[str, Any]] = []
     generated = datetime.now(timezone.utc).isoformat()
@@ -887,13 +1472,29 @@ def score_champion(
                 f"Puerto Rico week {target.date()} has only "
                 f"{int(row['weather_days_available'])}/7 complete island weather days"
             )
-        exact_cases = live_case_features(recent, target)
+        exact_cases = live_exact_health_features(recent, target)
+        delayed_cases = live_delayed_health_features(
+            recent,
+            target,
+            minimum_age_weeks=int(delay_policy["minimum_report_age_weeks"]),
+            maximum_age_weeks=int(delay_policy["maximum_report_age_weeks"]),
+        )
         detector: TrainedOutbreakDetector
+        report_anchor: pd.Timestamp | None = None
         if exact_cases is None:
-            detector = weather_detector
-            case_forecaster = weather_case_forecaster
-            variant = "weather_only"
-            case_forecast_reliability = "limited_no_exact_recent_cases"
+            if delayed_cases is None:
+                detector = weather_detector
+                case_forecaster = weather_case_forecaster
+                variant = "weather_only"
+                case_forecast_reliability = "limited_no_usable_case_history"
+            else:
+                delayed_values, report_anchor = delayed_cases
+                for name, value in delayed_values.items():
+                    row[name] = value
+                detector = delayed_case_detector
+                case_forecaster = delayed_case_forecaster
+                variant = "weather_plus_delayed_cases"
+                case_forecast_reliability = "moderate_delayed_case_history"
         else:
             for name, value in exact_cases.items():
                 row[name] = value
@@ -928,8 +1529,8 @@ def score_champion(
                 "predicted_cases_p50": case_forecast["p50"],
                 "predicted_cases_p80": case_forecast["p80"],
                 "predicted_cases_p90": case_forecast["p90"],
-                # Delayed official reporting forces a weather-only forecast.
-                # Keep its lower historical reliability visible in every row.
+                # Keep the selected route's historical reliability visible in
+                # every row; delayed reports no longer force weather-only use.
                 "case_forecast_reliability": case_forecast_reliability,
                 "case_risk_level": case_risk_level,
                 "p50_above_threshold": bool(case_forecast["p50"] >= threshold),
@@ -952,6 +1553,20 @@ def score_champion(
                 "case_source_publication_date": source_publication,
                 "latest_case_week": latest_case.date().isoformat(),
                 "case_data_age_weeks": float((target - latest_case).days / 7),
+                "case_report_anchor_week": (
+                    report_anchor.date().isoformat()
+                    if report_anchor is not None
+                    else (
+                        (target - pd.Timedelta(weeks=1)).date().isoformat()
+                        if variant == "weather_plus_recent_cases"
+                        else None
+                    )
+                ),
+                "case_report_age_weeks": (
+                    float(row["report_age_weeks"])
+                    if variant == "weather_plus_delayed_cases"
+                    else (1.0 if variant == "weather_plus_recent_cases" else None)
+                ),
                 "weather_days_available": int(row["weather_days_available"]),
                 "forecast_input_days": int(row["forecast_input_days"]),
                 "weather_sources": row["weather_sources"],

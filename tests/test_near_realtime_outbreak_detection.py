@@ -39,7 +39,11 @@ class NearRealtimeOutbreakTests(unittest.TestCase):
                 "temperature_2m_max": [25, 26, 27, 28, 29, 30, 31],
                 "temperature_2m_min": [15, 16, 17, 18, 19, 20, 21],
                 "precipitation_sum": [1, 2, 3, 4, 5, 6, 7],
+                "rain_sum": [0, 0.1, 0.2, 0, 4, 0, 7],
+                "precipitation_hours": [0, 1, 2, 0, 4, 0, 6],
                 "relative_humidity_2m_mean": [70, 71, 72, 73, 74, 75, 76],
+                "dew_point_2m_mean": [15, 16, 17, 18, 19, 20, 21],
+                "soil_moisture_0_to_7cm_mean": [0.3] * 7,
                 "et0_fao_evapotranspiration": [0.5] * 7,
             }
         }
@@ -57,6 +61,9 @@ class NearRealtimeOutbreakTests(unittest.TestCase):
         self.assertAlmostEqual(weekly.loc[0, "temperature_2m_max"], 31.0)
         self.assertAlmostEqual(weekly.loc[0, "temperature_2m_min"], 15.0)
         self.assertAlmostEqual(weekly.loc[0, "precipitation_sum"], 28.0)
+        self.assertAlmostEqual(weekly.loc[0, "precipitation_hours"], 13.0)
+        self.assertEqual(weekly.loc[0, "wet_day_count"], 4.0)
+        self.assertEqual(weekly.loc[0, "max_daily_rainfall"], 7.0)
         self.assertAlmostEqual(weekly.loc[0, "et0_fao_evapotranspiration"], 3.5)
 
     def test_partial_week_does_not_create_a_partial_rainfall_total(self) -> None:
@@ -84,6 +91,8 @@ class NearRealtimeOutbreakTests(unittest.TestCase):
         )
         for column in DAILY_WEATHER_COLUMNS:
             weekly[column] = np.arange(10, dtype=float)
+        weekly["wet_day_count"] = np.arange(10, dtype=float)
+        weekly["max_daily_rainfall"] = np.arange(10, dtype=float)
 
         featured = add_weather_features(weekly)
 

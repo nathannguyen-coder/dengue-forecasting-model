@@ -1,7 +1,7 @@
 {
-  "checked_at_utc": "2026-07-18T10:03:22.233723+00:00",
+  "checked_at_utc": "2026-07-18T15:52:21.337271+00:00",
   "peru": {
-    "checked_at_utc": "2026-07-18T10:03:22.910795+00:00",
+    "checked_at_utc": "2026-07-18T15:52:22.383591+00:00",
     "error": "Unable to download official case data from https://www.datosabiertos.gob.pe/api/3/action/package_show?id=2c3b2955-6252-4b9d-abd3-caeb61ccda39: HTTP Error 403: Forbidden",
     "status": "unavailable"
   },
@@ -10,7 +10,7 @@
     "new_or_revised_weeks": 0,
     "normalized_weeks": 385,
     "publication_date": "2026-06-04T15:56:55.527867Z",
-    "retrieved_at_utc": "2026-07-18T10:03:22.187832+00:00",
+    "retrieved_at_utc": "2026-07-18T15:52:21.295635+00:00",
     "source_file_id": "2450f009-9079-4bdb-8799-1600bdd4fce1",
     "status": "ok"
   }

@@ -62,6 +62,7 @@ CASE_TABLE_COLUMNS = [
     "total_cases",
     "pcr_cases",
     "igm_cases",
+    "hospitalized_cases",
     "complete_week",
     "source_file_id",
     "source_publication_date",
@@ -148,7 +149,12 @@ def normalize_puerto_rico_daily_cases(
         raise ValueError("Puerto Rico arbovirus source returned no records")
 
     frame = pd.DataFrame(records)
-    required = {"diagnosticDate", "totalCasesPcrCount", "totalCasesIgMCount"}
+    required = {
+        "diagnosticDate",
+        "totalCasesPcrCount",
+        "totalCasesIgMCount",
+        "totalHospitalizedCount",
+    }
     missing = required.difference(frame.columns)
     if missing:
         raise ValueError(f"Puerto Rico source is missing required fields: {sorted(missing)}")
@@ -161,7 +167,10 @@ def normalize_puerto_rico_daily_cases(
 
     frame["pcr_cases"] = pd.to_numeric(frame["totalCasesPcrCount"], errors="raise")
     frame["igm_cases"] = pd.to_numeric(frame["totalCasesIgMCount"], errors="raise")
-    if (frame[["pcr_cases", "igm_cases"]] < 0).any().any():
+    frame["hospitalized_cases"] = pd.to_numeric(
+        frame["totalHospitalizedCount"], errors="raise"
+    )
+    if (frame[["pcr_cases", "igm_cases", "hospitalized_cases"]] < 0).any().any():
         raise ValueError("Puerto Rico case counts cannot be negative")
 
     # Reindexing reveals missing calendar dates.  Values remain NaN, allowing
@@ -171,17 +180,25 @@ def normalize_puerto_rico_daily_cases(
         frame["diagnostic_date"].max(),
         freq="D",
     )
-    daily = frame.set_index("diagnostic_date")[["pcr_cases", "igm_cases"]].reindex(calendar)
+    daily = frame.set_index("diagnostic_date")[
+        ["pcr_cases", "igm_cases", "hospitalized_cases"]
+    ].reindex(calendar)
     daily.index.name = "diagnostic_date"
     daily["week_start_date"] = daily.index - pd.to_timedelta(daily.index.weekday, unit="D")
 
     grouped = daily.groupby("week_start_date", as_index=False).agg(
         pcr_cases=("pcr_cases", "sum"),
         igm_cases=("igm_cases", "sum"),
+        hospitalized_cases=("hospitalized_cases", "sum"),
         pcr_days=("pcr_cases", "count"),
         igm_days=("igm_cases", "count"),
+        hospitalized_days=("hospitalized_cases", "count"),
     )
-    grouped["complete_week"] = (grouped["pcr_days"] == 7) & (grouped["igm_days"] == 7)
+    grouped["complete_week"] = (
+        (grouped["pcr_days"] == 7)
+        & (grouped["igm_days"] == 7)
+        & (grouped["hospitalized_days"] == 7)
+    )
     grouped = grouped[grouped["complete_week"]].copy()
     grouped["total_cases"] = grouped["pcr_cases"] + grouped["igm_cases"]
     grouped["geography"] = "pr"
@@ -191,7 +208,7 @@ def normalize_puerto_rico_daily_cases(
     grouped["source_page"] = PUERTO_RICO_SOURCE_PAGE
 
     # Integer case columns make diffs and revision logs easier to inspect.
-    for column in ["pcr_cases", "igm_cases", "total_cases"]:
+    for column in ["pcr_cases", "igm_cases", "hospitalized_cases", "total_cases"]:
         grouped[column] = grouped[column].round().astype(int)
     grouped["week_start_date"] = pd.to_datetime(grouped["week_start_date"]).dt.normalize()
     return grouped[CASE_TABLE_COLUMNS].sort_values("week_start_date").reset_index(drop=True)
@@ -242,6 +259,10 @@ def _read_case_table(path: Path) -> pd.DataFrame:
     if not path.exists():
         return pd.DataFrame(columns=CASE_TABLE_COLUMNS)
     frame = pd.read_csv(path, parse_dates=["week_start_date"])
+    # Before schema v2 the canonical table did not retain hospitalizations.
+    # Reindexing lets one fresh official ingest migrate that file without a
+    # destructive manual conversion; comparison logic will then replace it.
+    frame = frame.reindex(columns=CASE_TABLE_COLUMNS)
     return frame.sort_values(["geography", "week_start_date"]).reset_index(drop=True)
 
 
@@ -270,19 +291,43 @@ def merge_case_snapshot(
             "Official snapshot lost more than 10% of existing weekly rows; refusing replacement"
         )
 
-    old_values = current.set_index(["geography", "week_start_date"])["total_cases"].to_dict()
+    old_values = current.set_index(["geography", "week_start_date"])[
+        ["total_cases", "hospitalized_cases"]
+    ].to_dict(orient="index")
     revision_rows: list[dict[str, Any]] = []
     for _, row in new_cases.sort_values(["geography", "week_start_date"]).iterrows():
         key = (row["geography"], pd.Timestamp(row["week_start_date"]))
         old_value = old_values.get(key)
-        new_value = int(row["total_cases"])
-        if old_value is None or int(old_value) != new_value:
+        new_total = int(row["total_cases"])
+        new_hospitalized = int(row["hospitalized_cases"])
+        old_total = None if old_value is None else old_value["total_cases"]
+        old_hospitalized = (
+            None if old_value is None else old_value["hospitalized_cases"]
+        )
+        total_changed = old_total is None or int(old_total) != new_total
+        # A NaN old hospitalization means the file is undergoing the one-time
+        # schema migration.  Backfilling that previously untracked field should
+        # not create hundreds of artificial revision events.
+        hospitalization_changed = (
+            old_value is not None
+            and pd.notna(old_hospitalized)
+            and int(old_hospitalized) != new_hospitalized
+        )
+        if total_changed or hospitalization_changed:
             revision_rows.append(
                 {
                     "geography": row["geography"],
                     "week_start_date": pd.Timestamp(row["week_start_date"]).date().isoformat(),
-                    "old_total_cases": None if old_value is None else int(old_value),
-                    "new_total_cases": new_value,
+                    "old_total_cases": (
+                        None if old_total is None else int(old_total)
+                    ),
+                    "new_total_cases": new_total,
+                    "old_hospitalized_cases": (
+                        None
+                        if old_hospitalized is None or pd.isna(old_hospitalized)
+                        else int(old_hospitalized)
+                    ),
+                    "new_hospitalized_cases": new_hospitalized,
                     "change_type": "new" if old_value is None else "revision",
                     "observed_at_utc": row["retrieved_at_utc"],
                     "source_file_id": row["source_file_id"],

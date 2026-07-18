@@ -62,6 +62,17 @@ DEFAULT_REPORTS = PROJECT_ROOT / "reports" / "operational"
 DEFAULT_CACHE = PROJECT_ROOT / ".cache" / "near_realtime"
 
 
+def champion_metadata_is_compatible(metadata: dict[str, Any] | None) -> bool:
+    """Return whether the current code can safely load a registry champion."""
+
+    return bool(
+        metadata is not None
+        and metadata.get("model_schema_version") == MODEL_SCHEMA_VERSION
+        and metadata.get("case_forecast_schema_version")
+        == CASE_FORECAST_SCHEMA_VERSION
+    )
+
+
 def _write_json(path: Path, payload: dict[str, Any]) -> None:
     """Write one deterministic report, creating its parent directory."""
 
@@ -118,10 +129,7 @@ def train_and_guard(
         else None
     )
     if (
-        champion_metadata is not None
-        and champion_metadata.get("model_schema_version") == MODEL_SCHEMA_VERSION
-        and champion_metadata.get("case_forecast_schema_version")
-        == CASE_FORECAST_SCHEMA_VERSION
+        champion_metadata_is_compatible(champion_metadata)
     ):
         new_weeks = int(
             (
@@ -136,6 +144,7 @@ def train_and_guard(
                 "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
                 "promoted": False,
                 "candidate_trained": False,
+                "scoring_ready": True,
                 "reasons": [
                     f"Only {new_weeks} new finalized weeks; {minimum} are required before retraining"
                 ],
@@ -153,6 +162,11 @@ def train_and_guard(
         "candidate_trained": True,
         "candidate_version": metadata["model_version"],
         "promoted": decision.promote,
+        # If a schema migration is rejected, the existing champion may be
+        # intentionally incompatible with the new scoring code.  Report that
+        # state instead of crashing after the guardrail did its job.
+        "scoring_ready": decision.promote
+        or champion_metadata_is_compatible(champion_metadata),
         "reasons": decision.reasons,
     }
 
@@ -219,11 +233,19 @@ def main() -> None:
     if args.command == "ingest":
         return
 
+    training: dict[str, Any] | None = None
     if args.command == "monthly" or (
         args.command == "weekly" and not (DEFAULT_REGISTRY / "champion.joblib").exists()
     ):
         training = train_and_guard(config, as_of, args.refresh)
         print("Guarded promotion:", json.dumps(training, indent=2))
+        if not training["scoring_ready"]:
+            print(
+                "Prediction skipped: the candidate was rejected and the existing "
+                "champion uses an older, incompatible schema. The rejection report "
+                "was preserved for review."
+            )
+            return
 
     if args.command in {"weekly", "monthly"}:
         predictions, metrics = predict_and_monitor(config, as_of, args.refresh)

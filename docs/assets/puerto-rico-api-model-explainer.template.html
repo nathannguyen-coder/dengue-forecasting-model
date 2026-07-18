@@ -415,19 +415,19 @@
         <article class="card source-card">
           <span class="source-index">01</span>
           <h3>Puerto Rico Department of Health</h3>
-          <p>Daily PCR and IgM dengue counts are added together, then kept only when all seven days form a complete Monday–Sunday week.</p>
+          <p>Daily PCR and IgM dengue counts are added together. Hospitalizations are retained as a supporting signal, and only complete Monday–Sunday weeks are kept.</p>
           <a href="https://biostatistics.salud.pr.gov/swagger/index.html">Official API documentation ↗</a>
         </article>
         <article class="card source-card">
           <span class="source-index">02</span>
           <h3>Open-Meteo</h3>
-          <p>Temperature, rainfall, humidity, and evapotranspiration are sampled across San Juan, Arecibo, Mayagüez, Ponce, Caguas, and Fajardo.</p>
+          <p>Temperature, rainfall, rainy hours, dew point, shallow soil moisture, humidity, and evapotranspiration are sampled across six island locations.</p>
           <a href="https://open-meteo.com/">Weather API documentation ↗</a>
         </article>
         <article class="card source-card">
           <span class="source-index">03</span>
           <h3>Time-safe weekly features</h3>
-          <p>Weather uses current, 2-, 4-, and 8-week lags plus rolling summaries. Case features use only earlier official weeks.</p>
+          <p>Weather uses independent lags and rolling summaries. Case and hospitalization features are anchored to an exact prior week or the latest delayed report.</p>
           <span class="pill">No future validation values are used</span>
         </article>
       </div>
@@ -436,21 +436,21 @@
     <section class="section" id="architecture">
       <div class="section-head">
         <div><div class="section-kicker">Architecture</div><h2>One pipeline, two objectives</h2></div>
-        <p>The system routes between weather-only and case-aware variants based on data availability, then produces a case estimate and a separate outbreak alert.</p>
+        <p>The system selects exact cases, delayed cases, or weather only based on what truly exists at forecast time, then produces a case estimate and a separate outbreak alert.</p>
       </div>
       <figure class="architecture">
         <svg viewBox="0 0 1080 590" role="img" aria-labelledby="architectureTitle architectureDescription">
           <title id="architectureTitle">Puerto Rico operational dengue model architecture</title>
-          <desc id="architectureDescription">Official case and weather APIs feed weekly features. The pipeline selects weather-only or recent-case-aware models and produces case quantiles and a recall-focused outbreak alert.</desc>
+          <desc id="architectureDescription">Official case and weather APIs feed weekly features. The pipeline selects exact-case, delayed-case, or weather-only models and produces case quantiles and a recall-focused outbreak alert.</desc>
           <rect class="box api" x="50" y="35" width="290" height="92" rx="18"/>
           <text class="title" x="195" y="69" text-anchor="middle">Health API</text>
-          <text class="small" x="195" y="94" text-anchor="middle">Official PCR + IgM cases</text>
+          <text class="small" x="195" y="94" text-anchor="middle">PCR + IgM cases · hospitalizations</text>
           <text class="small" x="195" y="113" text-anchor="middle">385 complete island weeks</text>
 
           <rect class="box api" x="740" y="35" width="290" height="92" rx="18"/>
           <text class="title" x="885" y="69" text-anchor="middle">Weather API</text>
           <text class="small" x="885" y="94" text-anchor="middle">Six Puerto Rico locations</text>
-          <text class="small" x="885" y="113" text-anchor="middle">Temperature · rain · humidity · ET₀</text>
+          <text class="small" x="885" y="113" text-anchor="middle">Rain pattern · moisture · heat · ET₀</text>
 
           <path class="line" d="M195 127 C195 175 405 154 468 201"/>
           <path class="line" d="M885 127 C885 175 675 154 612 201"/>
@@ -462,12 +462,12 @@
           <path class="line" d="M540 300 L540 343"/>
           <rect class="box model" x="380" y="345" width="320" height="78" rx="18"/>
           <text class="title" x="540" y="375" text-anchor="middle">Availability router</text>
-          <text class="small" x="540" y="400" text-anchor="middle">Are eight exact earlier case weeks available?</text>
+          <text class="small" x="540" y="400" text-anchor="middle">Exact history → delayed history → weather only</text>
 
           <path class="line" d="M380 384 C285 384 245 427 245 462"/>
           <path class="line" d="M700 384 C795 384 835 427 835 462"/>
-          <text class="small" x="325" y="414" text-anchor="middle">No → weather only</text>
-          <text class="small" x="755" y="414" text-anchor="middle">Yes → weather + cases</text>
+          <text class="small" x="325" y="414" text-anchor="middle">Case-count objective</text>
+          <text class="small" x="755" y="414" text-anchor="middle">Alert objective</text>
 
           <rect class="box out" x="65" y="465" width="360" height="92" rx="18"/>
           <text class="title" x="245" y="498" text-anchor="middle">MAE-focused case forecast</text>
@@ -485,7 +485,7 @@
         <article class="card objective">
           <div class="objective-number">01</div>
           <h3>MAE-focused case model</h3>
-          <p>P50 is a median forecast from a gradient-boosted quantile regressor. With recent reports, it predicts the change from last week and adds that change to the last observed count.</p>
+          <p>P50 is a median forecast from a gradient-boosted quantile regressor. Exact reports use a learned change; delayed reports keep the old count as P50 when held-out corrections cannot beat that persistence baseline.</p>
           <span class="pill">Primary score: mean absolute error</span>
         </article>
         <article class="card objective recall">
@@ -499,19 +499,19 @@
 
     <section class="section" id="results">
       <div class="section-head">
-        <div><div class="section-kicker">Held-out results</div><h2>Recent cases change the forecast</h2></div>
+        <div><div class="section-kicker">Held-out results</div><h2>Delayed cases bridge the live data gap</h2></div>
         <p>Each result uses 125 later weeks that were not used to fit that fold. Lower MAE is better; higher precision, recall, F1, and PR-AUC are better.</p>
       </div>
       <div class="grid-2">
         <article class="card chart-card">
           <div class="chart-title-row"><div><h3>Case-count error</h3><p>P50 MAE, measured in weekly cases</p></div><span class="pill">↓ lower is better</span></div>
           <div class="mae-group" id="maeChart"></div>
-          <div class="callout"><strong>The honest conclusion</strong>The recent-case model reaches 10.69 MAE and slightly beats repeating last week (10.90). Weather alone misses the scale of the 2024 surge and reaches 59.81 MAE.</div>
+          <div class="callout" id="maeConclusion"><strong>The honest conclusion</strong>Loading current champion results…</div>
         </article>
         <article class="card chart-card">
           <div class="chart-title-row"><div><h3>Outbreak classifier</h3><p>Alert performance on the same later weeks</p></div><span class="pill">target recall ≥ 80%</span></div>
           <div class="metric-list" id="classifierChart"></div>
-          <p class="chart-caption">The case-aware classifier improves precision and F1. Weather-only recall remains high, but it issues more false alarms.</p>
+          <p class="chart-caption">Exact recent cases produce the best F1. The delayed classifier trades some recall for better precision than weather only; weather only catches every held-out outbreak but raises the most alerts.</p>
         </article>
       </div>
     </section>
@@ -532,7 +532,8 @@
           </div>
         </div>
         <div class="controls" aria-label="Validation chart controls">
-          <button class="control-button" type="button" data-variant="weather_plus_recent_cases" aria-pressed="true">Weather + recent cases</button>
+          <button class="control-button" type="button" data-variant="weather_plus_delayed_cases" aria-pressed="true">Weather + delayed cases</button>
+          <button class="control-button" type="button" data-variant="weather_plus_recent_cases" aria-pressed="false">Weather + recent cases</button>
           <button class="control-button" type="button" data-variant="weather_only" aria-pressed="false">Weather only</button>
           <label class="year-label" for="yearSelect">Year <select class="year-select" id="yearSelect"><option value="all">All held-out weeks</option><option value="2024">2024</option><option value="2025">2025</option><option value="2026">2026 through May</option></select></label>
         </div>
@@ -549,7 +550,7 @@
         <article class="card chart-card">
           <div class="chart-title-row"><div><h3>Upper-range coverage</h3><p>How often actual cases fell below P80 or P90</p></div></div>
           <div class="coverage-grid" id="coverageChart"></div>
-          <p class="chart-caption">Red tick = intended target. Filled bar = observed coverage. Both variants under-cover, especially weather only.</p>
+          <p class="chart-caption">Red tick = intended target. Filled bar = observed coverage. Time-calibrated upper cushions improve coverage, but these remain research ranges.</p>
         </article>
       </div>
 
@@ -570,7 +571,7 @@
         <p>This is a research forecasting system, not an official Puerto Rico Department of Health outbreak declaration.</p>
       </div>
       <div class="grid-3">
-        <article class="warning limitation"><h3>Delayed cases weaken counts</h3><p>When eight exact recent case weeks are unavailable, routing falls back to weather only. Its case MAE is much worse, so the output is explicitly marked <code>limited_no_exact_recent_cases</code>.</p></article>
+        <article class="warning limitation"><h3>Delayed P50 is conservative</h3><p>At an eight-week reporting delay, learned P50 corrections did not beat carrying the latest report forward. The delayed route therefore uses that report as P50, while weather and history still shape the classifier and upper range.</p></article>
         <article class="warning limitation"><h3>Upper quantiles need calibration</h3><p>P80 and P90 do not yet contain 80% and 90% of held-out outcomes. Treat them as scenario estimates, not statistical guarantees.</p></article>
         <article class="warning limitation"><h3>The label is statistical</h3><p>An outbreak means cases meet or exceed the historical 75th percentile for that seasonal neighborhood using earlier years only. It is not a clinical definition.</p></article>
       </div>
@@ -586,12 +587,12 @@
           <thead><tr><th>File</th><th>What to look for</th><th>Relevant section</th></tr></thead>
           <tbody>
             <tr><td><a class="file-link" href="../src/continuous_pipeline.py">src/continuous_pipeline.py</a></td><td>API ingestion, weekly prediction, monthly retraining, and monitoring commands</td><td><code>ingest_sources</code>, <code>train_and_guard</code>, <code>predict_and_monitor</code></td></tr>
-            <tr><td><a class="file-link" href="../src/official_case_data.py">src/official_case_data.py</a></td><td>Official health API download, PCR + IgM normalization, complete-week rules, revision audit</td><td><code>fetch_puerto_rico_snapshot</code>, <code>merge_case_snapshot</code></td></tr>
+            <tr><td><a class="file-link" href="../src/official_case_data.py">src/official_case_data.py</a></td><td>Official health API download, PCR + IgM + hospitalization normalization, complete-week rules, revision audit</td><td><code>fetch_puerto_rico_snapshot</code>, <code>merge_case_snapshot</code></td></tr>
             <tr><td><a class="file-link" href="../src/near_realtime_outbreak_detection.py">src/near_realtime_outbreak_detection.py</a></td><td>Weather fields, independent lags, case features, calibrated classifier, recall gate</td><td><code>weather_feature_columns</code>, <code>choose_recall_gate</code>, <code>fit_time_aware_detector</code></td></tr>
             <tr><td><a class="file-link" href="../src/puerto_rico_operational.py">src/puerto_rico_operational.py</a></td><td>Puerto Rico aggregation, P50/P80/P90 models, validation, live routing, promotion guardrails</td><td><code>fit_time_aware_case_forecaster</code>, <code>score_champion</code>, <code>evaluate_promotion</code></td></tr>
             <tr><td><a class="file-link" href="../config/operations.json">config/operations.json</a></td><td>Six weather locations, 80% recall target, reporting delay, MAE tolerances</td><td>Operational policy values</td></tr>
             <tr><td><a class="file-link" href="../models/operational/pr/champion.json">models/operational/pr/champion.json</a></td><td>Current model version, cutoff, gates, and held-out metrics displayed here</td><td>Champion metadata</td></tr>
-            <tr><td><a class="file-link" href="../models/operational/pr/validation_predictions.csv">models/operational/pr/validation_predictions.csv</a></td><td>All 250 time-held-out case forecasts behind the interactive graph</td><td>125 rows per variant</td></tr>
+            <tr><td><a class="file-link" href="../models/operational/pr/validation_predictions.csv">models/operational/pr/validation_predictions.csv</a></td><td>All 375 time-held-out case forecasts behind the interactive graph</td><td>125 rows per variant</td></tr>
             <tr><td><a class="file-link" href="../data/operational/predictions.csv">data/operational/predictions.csv</a></td><td>Versioned live P50/P80/P90 estimates, reliability, probabilities, alerts, and later outcomes</td><td>Operational prediction log</td></tr>
             <tr><td><a class="file-link" href="../.github/workflows/weekly-operational-update.yml">.github/workflows/weekly-operational-update.yml</a></td><td>Scheduled API refresh, prediction, monitoring, tests, and bot commit</td><td>Weekly automation</td></tr>
             <tr><td><a class="file-link" href="../.github/workflows/monthly-guarded-retraining.yml">.github/workflows/monthly-guarded-retraining.yml</a></td><td>Scheduled candidate training and guarded promotion</td><td>Monthly automation</td></tr>
@@ -613,6 +614,7 @@
 
     const variants = {
       weather_only: { label: "Weather only", short: "Weather only", color: "#d39b35" },
+      weather_plus_delayed_cases: { label: "Weather + delayed case history", short: "Delayed cases", color: "#e76f51" },
       weather_plus_recent_cases: { label: "Weather + eight exact recent case weeks", short: "Weather + recent cases", color: "#2c8b86" }
     };
 
@@ -628,6 +630,7 @@
     function renderMaeChart() {
       const groups = [
         ["weather_only", MODEL.weather_only_case_forecast_metrics],
+        ["weather_plus_delayed_cases", MODEL.weather_plus_delayed_cases_case_forecast_metrics],
         ["weather_plus_recent_cases", MODEL.weather_plus_recent_cases_case_forecast_metrics]
       ];
       const max = 80;
@@ -640,6 +643,10 @@
             `).join("")}
           </div>
         </div>`).join("");
+      const weatherMae = MODEL.weather_only_case_forecast_metrics.mae;
+      const delayed = MODEL.weather_plus_delayed_cases_case_forecast_metrics;
+      const recentMae = MODEL.weather_plus_recent_cases_case_forecast_metrics.mae;
+      document.getElementById("maeConclusion").innerHTML = `<strong>The honest conclusion</strong>Delayed reports cut MAE from ${fmt(weatherMae,2)} to ${fmt(delayed.mae,2)}. Its P50 uses the eight-week persistence fallback because learned corrections did not beat ${fmt(delayed.persistence_mae,2)}. With exact recent reports, MAE falls to ${fmt(recentMae,2)}.`;
     }
 
     function renderClassifierChart() {
@@ -647,10 +654,12 @@
         ["Precision", "precision"], ["Recall", "recall"], ["F1", "f1"], ["PR-AUC", "pr_auc"]
       ];
       const weather = MODEL.weather_only_metrics;
+      const delayed = MODEL.weather_plus_delayed_cases_metrics;
       const cases = MODEL.weather_plus_recent_cases_metrics;
       document.getElementById("classifierChart").innerHTML = rows.map(([label, key]) => `
         <div>
           <div class="metric-row"><span class="metric-label">${label} · recent cases</span><div class="track"><div class="fill" style="width:${cases[key] * 100}%"></div></div><span class="metric-number">${percent(cases[key])}</span></div>
+          <div class="metric-row" style="margin-top:5px"><span class="metric-label">${label} · delayed</span><div class="track"><div class="fill" style="width:${delayed[key] * 100}%;background:#e76f51"></div></div><span class="metric-number">${percent(delayed[key])}</span></div>
           <div class="metric-row" style="margin-top:5px"><span class="metric-label">${label} · weather</span><div class="track"><div class="fill mustard" style="width:${weather[key] * 100}%"></div></div><span class="metric-number">${percent(weather[key])}</span></div>
         </div>`).join("");
     }
@@ -671,10 +680,13 @@
 
     function renderCoverage() {
       const weather = MODEL.weather_only_case_forecast_metrics;
+      const delayed = MODEL.weather_plus_delayed_cases_case_forecast_metrics;
       const cases = MODEL.weather_plus_recent_cases_case_forecast_metrics;
       document.getElementById("coverageChart").innerHTML = [
         coverageCard("P80", cases.p80_coverage, .8, "Recent cases"),
         coverageCard("P90", cases.p90_coverage, .9, "Recent cases"),
+        coverageCard("P80", delayed.p80_coverage, .8, "Delayed cases"),
+        coverageCard("P90", delayed.p90_coverage, .9, "Delayed cases"),
         coverageCard("P80", weather.p80_coverage, .8, "Weather only"),
         coverageCard("P90", weather.p90_coverage, .9, "Weather only")
       ].join("");
@@ -694,14 +706,15 @@
 
     function matrixCard(key, metrics) {
       const counts = confusionCounts(metrics);
-      return `<article class="card"><div class="chart-title-row"><div><h3>${variants[key].short}</h3><p>Recall-policy confusion matrix · 125 weeks</p></div><span class="pill">gate ${fmt(key === "weather_only" ? MODEL.weather_only_alert_gate : MODEL.weather_plus_recent_cases_alert_gate, 2)}</span></div><div class="matrix"><div class="matrix-cell good"><strong>${counts.tp}</strong><span>Outbreaks caught · TP</span></div><div class="matrix-cell warn"><strong>${counts.fp}</strong><span>False alerts · FP</span></div><div class="matrix-cell warn"><strong>${counts.fn}</strong><span>Outbreaks missed · FN</span></div><div class="matrix-cell good"><strong>${counts.tn}</strong><span>Normal weeks cleared · TN</span></div></div></article>`;
+      const gates = { weather_only: MODEL.weather_only_alert_gate, weather_plus_delayed_cases: MODEL.weather_plus_delayed_cases_alert_gate, weather_plus_recent_cases: MODEL.weather_plus_recent_cases_alert_gate };
+      return `<article class="card"><div class="chart-title-row"><div><h3>${variants[key].short}</h3><p>Recall-policy confusion matrix · 125 weeks</p></div><span class="pill">gate ${fmt(gates[key], 2)}</span></div><div class="matrix"><div class="matrix-cell good"><strong>${counts.tp}</strong><span>Outbreaks caught · TP</span></div><div class="matrix-cell warn"><strong>${counts.fp}</strong><span>False alerts · FP</span></div><div class="matrix-cell warn"><strong>${counts.fn}</strong><span>Outbreaks missed · FN</span></div><div class="matrix-cell good"><strong>${counts.tn}</strong><span>Normal weeks cleared · TN</span></div></div></article>`;
     }
 
     function renderMatrices() {
-      document.getElementById("confusionMatrices").innerHTML = matrixCard("weather_only", MODEL.weather_only_metrics) + matrixCard("weather_plus_recent_cases", MODEL.weather_plus_recent_cases_metrics);
+      document.getElementById("confusionMatrices").innerHTML = matrixCard("weather_only", MODEL.weather_only_metrics) + matrixCard("weather_plus_delayed_cases", MODEL.weather_plus_delayed_cases_metrics) + matrixCard("weather_plus_recent_cases", MODEL.weather_plus_recent_cases_metrics);
     }
 
-    let activeVariant = "weather_plus_recent_cases";
+    let activeVariant = "weather_plus_delayed_cases";
     let activeYear = "all";
     let plottedRows = [];
     let plottedPoints = [];
@@ -809,7 +822,8 @@
         const alert = String(row.outbreak_alert).toLowerCase() === "true";
         const point = (value, css) => `<span class="range-point ${css}" style="left:${Math.min(98, value / max * 100)}%"></span>`;
         const labels = `<div class="range-labels"><span>P50 ${fmt(row.predicted_cases_p50,1)}</span><span>P80 ${fmt(row.predicted_cases_p80,1)}</span><span>P90 ${fmt(row.predicted_cases_p90,1)}</span><span>Threshold ${fmt(row.historical_outbreak_threshold_cases,1)}</span></div>`;
-        return `<div class="live-row"><div class="live-top"><div><div class="live-date">Week of ${escapeHtml(row.week_start_date)}</div><div style="color:var(--muted);font-size:.84rem">${Number(row.lead_weeks) === 0 ? "Current-week estimate" : `${row.lead_weeks}-week-ahead forecast`}</div></div><span class="live-status ${alert ? "" : "no-alert"}">${alert ? "Recall alert on" : "No recall alert"}</span></div><div class="range">${point(row.predicted_cases_p50,"p50")}${point(row.predicted_cases_p80,"p80")}${point(row.predicted_cases_p90,"p90")}${point(row.historical_outbreak_threshold_cases,"threshold")}</div>${labels}<div class="live-meta"><span class="pill">Probability ${percent(row.outbreak_probability)}</span><span class="pill">Gate ${percent(row.alert_gate,0)}</span><span class="pill">${escapeHtml(row.model_variant)}</span><span class="pill">${escapeHtml(row.case_forecast_reliability)}</span><span class="pill">Case data ${fmt(row.case_data_age_weeks,0)} weeks old</span></div></div>`;
+        const reportAnchor = row.case_report_anchor_week ? `<span class="pill">Report anchor ${escapeHtml(row.case_report_anchor_week)} · ${fmt(row.case_report_age_weeks,0)} weeks behind target</span>` : "";
+        return `<div class="live-row"><div class="live-top"><div><div class="live-date">Week of ${escapeHtml(row.week_start_date)}</div><div style="color:var(--muted);font-size:.84rem">${Number(row.lead_weeks) === 0 ? "Current-week estimate" : `${row.lead_weeks}-week-ahead forecast`}</div></div><span class="live-status ${alert ? "" : "no-alert"}">${alert ? "Recall alert on" : "No recall alert"}</span></div><div class="range">${point(row.predicted_cases_p50,"p50")}${point(row.predicted_cases_p80,"p80")}${point(row.predicted_cases_p90,"p90")}${point(row.historical_outbreak_threshold_cases,"threshold")}</div>${labels}<div class="live-meta"><span class="pill">Probability ${percent(row.outbreak_probability)}</span><span class="pill">Gate ${percent(row.alert_gate,0)}</span><span class="pill">${escapeHtml(row.model_variant)}</span><span class="pill">${escapeHtml(row.case_forecast_reliability)}</span>${reportAnchor}</div></div>`;
       }).join("");
     }
 

@@ -28,30 +28,34 @@ That means the alert policy catches about 52 of every 100 actual outbreak weeks,
 
 ### Puerto Rico-wide operational baseline
 
-The first Puerto Rico-wide champion was trained through **May 18, 2026** on
+The current Puerto Rico-wide champion was trained through **May 18, 2026** on
 **385 complete official weeks**. Its expanding-time validation results are:
 
 | Model available at prediction time | Precision | Recall | F1 | PR-AUC | Brier |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| Weather only | 79.5% | 91.8% | 0.852 | 0.761 | 0.172 |
-| Weather + eight exact recent case weeks | 85.4% | 90.7% | 0.880 | 0.847 | 0.159 |
+| Weather only | 77.6% | **100.0%** | 0.874 | 0.792 | 0.174 |
+| Weather + delayed case history (8-week validation delay) | 80.0% | 90.7% | 0.850 | 0.788 | 0.172 |
+| Weather + eight exact recent case weeks | **83.5%** | 99.0% | **0.906** | **0.873** | **0.163** |
 
 The same held-out weeks are also used to evaluate weekly case-count forecasts.
 P50 is the median prediction and is the point forecast scored with MAE.
 
 | Case forecast available at prediction time | Overall MAE | Normal-week MAE | Outbreak-week MAE | Persistence reference* |
 | --- | ---: | ---: | ---: | ---: |
-| Weather only | 59.81 | 14.24 | 72.96 | 10.90 |
-| Weather + eight exact recent case weeks | **10.69** | **6.96** | **11.77** | 10.90 |
+| Weather only | 57.73 | 18.53 | 69.04 | Not available live |
+| Weather + delayed case history (8-week validation delay) | 23.99 | 12.96 | 27.18 | 23.99 |
+| Weather + eight exact recent case weeks | **10.79** | **6.81** | **11.94** | 10.90 |
 
-The recent-case model predicts the change from last week's count and adds that
-change back to the last observed count. This is slightly better than simply
-reusing last week's count. The weather-only count forecast is much weaker and
-should be treated as a low-reliability fallback, even though the separate
-weather-only outbreak classifier still has strong held-out recall.
+The recent-case model predicts a time-calibrated change from last week's count.
+The delayed model is trained across simulated 4–12 week reporting delays and
+validated at eight weeks. Its learned P50 corrections did not beat carrying the
+latest delayed report forward, so the guarded policy uses that report as P50;
+the classifier and P80/P90 range still use weather, case trends, report age, and
+hospitalizations. This is much more useful than the weather-only 57.73 MAE, but
+it remains weaker than having exact recent reports.
 
-\*The persistence reference repeats last week's case count, so it is not
-available when the official case feed itself is delayed.
+\*Persistence repeats the latest report available to that variant: t-1 for the
+exact model and t-8 for the delayed validation scenario.
 
 These are held-out historical results from only 125 validation rows. They are
 useful for comparing model versions, but they are not a clinical validation or
@@ -223,11 +227,13 @@ target population.
 
 - Official case labels come from the Puerto Rico Department of Health's
   [`arbovirus_cases_summary` catalog](https://biostatistics.salud.pr.gov/swagger/index.html).
-  Daily PCR and IgM counts are added and aggregated into complete Monday–Sunday
-  weeks. Missing dates make a week incomplete rather than silently becoming
-  zero cases.
+  Daily PCR and IgM counts are added, hospitalizations are retained, and values
+  are aggregated into complete Monday–Sunday weeks. Missing dates make a week
+  incomplete rather than silently becoming zero cases.
 - Weather comes from [Open-Meteo](https://open-meteo.com/) at San Juan, Arecibo,
-  Mayagüez, Ponce, Caguas, and Fajardo. The code spatially averages most fields
+  Mayagüez, Ponce, Caguas, and Fajardo. Inputs include temperature, total rain,
+  rainy hours, wet-day count, maximum daily rain, humidity, dew point, shallow
+  soil moisture, and evapotranspiration. The code spatially averages most fields
   and preserves island sampled temperature extremes. Every point must be
   complete for a daily island row to be used.
 - The Peru open-data catalog is checked for the legacy Iquitos experiment. Its
@@ -252,19 +258,22 @@ The pipeline trains two model families for each data-availability scenario:
 - Three quantile regressors estimate P50, P80, and P90 weekly cases. P50 is the
   main MAE forecast; P80 and P90 show progressively more cautious upper values.
 
-There are two variants of both model families:
+There are three variants of both model families:
 
 1. `weather_only`, which is always usable.
-2. `weather_plus_recent_cases`, which is used only when all eight exact prior
-   official weeks are present. Otherwise the pipeline explicitly falls back to
+2. `weather_plus_delayed_cases`, used when an older report and eight contiguous
+   weeks ending at that report are available. Training simulates report ages
+   from 4–12 weeks; headline validation uses an eight-week delay.
+3. `weather_plus_recent_cases`, used only when all eight exact prior official
+   weeks are present. Live routing prefers exact cases, then delayed cases, then
    weather only.
 
-The recent-case regressors predict the change from the previous official count,
-which helps them follow the current epidemic level. The output includes a
-`case_forecast_reliability` field so the weather-only fallback cannot be
-mistaken for the stronger recent-case estimate. On held-out data, P80 covered
-68.8% of outcomes and P90 covered 76.0%, below their nominal targets; these
-upper estimates are therefore experimental rather than calibrated guarantees.
+Case-aware regressors predict a change from the latest usable report. A nested
+time split shrinks uncertain changes, and P50 falls back to persistence when
+held-out corrections are worse. Time-calibrated upper cushions preserve useful
+P80/P90 ranges. On held-out data, delayed P80/P90 covered 76.0%/81.6% and exact
+recent P80/P90 covered 76.8%/83.2%; these remain research ranges rather than
+guaranteed statistical intervals.
 
 The latest four weeks are considered provisional and cannot become retraining
 labels. Monthly retraining also waits for at least 13 newly finalized weeks.
@@ -274,8 +283,9 @@ The candidate replaces the champion only if every guardrail passes:
 - recall falls by no more than 0.03;
 - PR-AUC falls by no more than 0.02; and
 - Brier score rises by no more than 0.02;
-- case MAE rises by no more than 10% for either data-availability variant; and
-- outbreak-week MAE rises by no more than 15% for either variant.
+- case MAE rises by no more than 10% for each data-availability variant;
+- outbreak-week MAE rises by no more than 15% for each variant; and
+- each case-aware P50 stays within 5% of its matching persistence baseline.
 
 This is scheduled retraining, not an uncontrolled model that continuously
 changes itself after every prediction.

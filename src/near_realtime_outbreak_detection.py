@@ -97,7 +97,7 @@ OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
 # Increment this value whenever feature construction, outbreak labeling, model
 # settings, or calibration logic changes.  It prevents an older fitted model
 # from being loaded after the code's meaning has changed.
-MODEL_SCHEMA_VERSION = 1
+MODEL_SCHEMA_VERSION = 2
 
 # These variables exist with the same names and units in Open-Meteo's archive
 # and forecast endpoints.  The underlying archive and operational forecast
@@ -109,9 +109,26 @@ DAILY_WEATHER_COLUMNS = [
     "temperature_2m_max",
     "temperature_2m_min",
     "precipitation_sum",
+    # Rain-only totals, rainy hours, dew point, and shallow soil moisture add
+    # information about how long water remains available to mosquitoes.  These
+    # names are supported by both Open-Meteo's Archive and Forecast APIs.
+    "rain_sum",
+    "precipitation_hours",
     "relative_humidity_2m_mean",
+    "dew_point_2m_mean",
+    "soil_moisture_0_to_7cm_mean",
     "et0_fao_evapotranspiration",
 ]
+
+# Two weekly variables are calculated from the seven daily rain values.  They
+# distinguish a short cloudburst from repeated wet days even when both weeks
+# have a similar rainfall total.  ``rain_sum`` itself is not modeled because
+# Puerto Rico snowfall is effectively zero, making it nearly identical to the
+# already modeled ``precipitation_sum``.
+DERIVED_WEEKLY_WEATHER_COLUMNS = ["wet_day_count", "max_daily_rainfall"]
+MODEL_WEATHER_COLUMNS = [
+    column for column in DAILY_WEATHER_COLUMNS if column != "rain_sum"
+] + DERIVED_WEEKLY_WEATHER_COLUMNS
 
 # A weekly average is appropriate for mean temperature and humidity.  Weekly
 # maximum/minimum preserve extremes, while rainfall and evapotranspiration are
@@ -121,7 +138,11 @@ WEEKLY_AGGREGATIONS = {
     "temperature_2m_max": "max",
     "temperature_2m_min": "min",
     "precipitation_sum": "sum",
+    "rain_sum": "sum",
+    "precipitation_hours": "sum",
     "relative_humidity_2m_mean": "mean",
+    "dew_point_2m_mean": "mean",
+    "soil_moisture_0_to_7cm_mean": "mean",
     "et0_fao_evapotranspiration": "sum",
 }
 
@@ -380,7 +401,7 @@ def aggregate_daily_to_weeks(
         if record["weather_days_available"] < 7:
             # Leave all weekly variables missing together.  The caller can then
             # refuse to score the row instead of using a misleading partial sum.
-            for column in DAILY_WEATHER_COLUMNS:
+            for column in DAILY_WEATHER_COLUMNS + DERIVED_WEEKLY_WEATHER_COLUMNS:
                 record[column] = np.nan
         else:
             for column, aggregation in WEEKLY_AGGREGATIONS.items():
@@ -396,6 +417,12 @@ def aggregate_daily_to_weeks(
                 else:  # pragma: no cover - protected by the constant above.
                     raise ValueError(f"Unknown weekly aggregation: {aggregation}")
 
+            # A wet day uses a small 0.1 mm threshold so floating-point traces
+            # are not counted as biologically meaningful rain.  The maximum is
+            # calculated from the island-aggregated daily rain values.
+            record["wet_day_count"] = float((week["rain_sum"] >= 0.1).sum())
+            record["max_daily_rainfall"] = float(week["rain_sum"].max())
+
         records.append(record)
 
     return pd.DataFrame(records).sort_values("week_start_date").reset_index(drop=True)
@@ -405,7 +432,7 @@ def weather_feature_columns() -> list[str]:
     """Return the exact weather/calendar feature schema used by both phases."""
 
     columns = ["week_sin_1", "week_cos_1", "week_sin_2", "week_cos_2"]
-    for weather_column in DAILY_WEATHER_COLUMNS:
+    for weather_column in MODEL_WEATHER_COLUMNS:
         columns.extend(
             [f"{weather_column}_lag_{lag}" for lag in WEATHER_LAGS]
         )
@@ -431,11 +458,11 @@ def add_weather_features(weekly_weather: pd.DataFrame) -> pd.DataFrame:
             2 * np.pi * harmonic * frame["weekofyear"] / 52.0
         )
 
-    for column in DAILY_WEATHER_COLUMNS:
+    for column in MODEL_WEATHER_COLUMNS:
         for lag in WEATHER_LAGS:
             frame[f"{column}_lag_{lag}"] = frame[column].shift(lag)
 
-        if WEEKLY_AGGREGATIONS[column] == "sum":
+        if WEEKLY_AGGREGATIONS.get(column) == "sum" or column == "wet_day_count":
             frame[f"{column}_rolling_4"] = frame[column].rolling(4, min_periods=4).sum()
             frame[f"{column}_rolling_8"] = frame[column].rolling(8, min_periods=8).sum()
         else:
@@ -640,6 +667,7 @@ def fit_time_aware_detector(
     feature_columns: list[str],
     target_recall: float,
     n_validation_years: int = 4,
+    validation_filter: tuple[str, float] | None = None,
 ) -> TrainedOutbreakDetector:
     """Fit, calibrate, and gate a classifier using expanding years.
 
@@ -661,6 +689,9 @@ def fit_time_aware_detector(
     for validation_year in validation_years:
         train = frame[frame["year"] < validation_year]
         validation = frame[frame["year"] == validation_year]
+        if validation_filter is not None:
+            column, value = validation_filter
+            validation = validation[validation[column] == value]
         y_train = train["outbreak_label"].astype(int)
         if len(train) < 100 or validation.empty or y_train.nunique() < 2:
             continue

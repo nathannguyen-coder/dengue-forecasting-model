@@ -42,6 +42,8 @@ class ApiModelExplainerTests(unittest.TestCase):
             'id="validationChart"',
             'id="maeChart"',
             'id="classifierChart"',
+            "Weather + delayed case history",
+            "All 375 time-held-out case forecasts",
             "src/puerto_rico_operational.py",
             "models/operational/pr/validation_predictions.csv",
             "data/operational/predictions.csv",
