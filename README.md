@@ -325,7 +325,18 @@ python -m unittest discover -s tests -v
 
 ## Model explainer
 
-Open [docs/model-explainer.html](docs/model-explainer.html) in a browser for a plain-language visual explanation of the model architecture and results.
+- Open [the Puerto Rico API model explainer](docs/puerto-rico-api-model-explainer.html)
+  for the current operational architecture, prediction-versus-actual graph,
+  MAE and alert charts, live example, limitations, and links to relevant files.
+- Open [the historical city-model explainer](docs/model-explainer.html) for the
+  earlier San Juan/Iquitos experiment.
+
+The API explainer is self-contained and is regenerated from the committed
+champion and validation artifacts with:
+
+```bash
+python src/generate_api_model_explainer.py
+```
 
 ## Caveats
 

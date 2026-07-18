@@ -37,11 +37,14 @@ jobs:
       - name: Train candidate, apply guardrails, predict, and monitor
         run: python src/continuous_pipeline.py monthly
 
+      - name: Refresh the API model explainer
+        run: python src/generate_api_model_explainer.py
+
       - name: Commit candidate decision and any promoted champion
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/operational models/operational reports/operational
+          git add data/operational models/operational reports/operational docs/puerto-rico-api-model-explainer.html
           if git diff --cached --quiet; then
             echo "No operational changes to commit."
             exit 0

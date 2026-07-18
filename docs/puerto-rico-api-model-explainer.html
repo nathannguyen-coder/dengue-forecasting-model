@@ -1,0 +1,825 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Plain-language explainer for the Puerto Rico API-powered dengue forecasting and outbreak alert model.">
+  <title>Puerto Rico API dengue model — architecture and results</title>
+  <style>
+    :root {
+      --ink: #152c3b;
+      --muted: #61727b;
+      --paper: #f4f1e9;
+      --card: #fffdf8;
+      --line: #d9d4c8;
+      --navy: #1f5268;
+      --teal: #2c8b86;
+      --aqua: #a9ddd5;
+      --coral: #e76f51;
+      --coral-soft: #f8d8cf;
+      --mustard: #d39b35;
+      --mustard-soft: #f4e5bd;
+      --green: #4a8f63;
+      --green-soft: #dcebdc;
+      --danger: #a23d37;
+      --shadow: 0 18px 45px rgba(21, 44, 59, .08);
+      --radius: 22px;
+    }
+
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 12% 0%, rgba(169, 221, 213, .35), transparent 31rem),
+        radial-gradient(circle at 100% 24%, rgba(244, 229, 189, .48), transparent 28rem),
+        var(--paper);
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+    a { color: var(--navy); text-underline-offset: 3px; }
+    a:hover { color: var(--coral); }
+    button, select { font: inherit; }
+    code {
+      padding: .13rem .36rem;
+      border: 1px solid var(--line);
+      border-radius: .42rem;
+      background: #f3f0e8;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: .88em;
+      overflow-wrap: anywhere;
+    }
+    .page { width: min(1180px, calc(100% - 32px)); margin: 0 auto; padding: 28px 0 72px; }
+    .nav {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 20px;
+      margin-bottom: 32px;
+    }
+    .brand { display: flex; align-items: center; gap: 11px; font-weight: 800; letter-spacing: -.02em; }
+    .brand-mark {
+      width: 38px;
+      height: 38px;
+      border-radius: 12px;
+      display: grid;
+      place-items: center;
+      background: var(--navy);
+      color: white;
+      box-shadow: 7px 7px 0 var(--aqua);
+    }
+    .nav-links { display: flex; flex-wrap: wrap; gap: 10px; }
+    .nav-links a {
+      color: var(--ink);
+      text-decoration: none;
+      font-size: .9rem;
+      font-weight: 700;
+      padding: 8px 12px;
+      border-radius: 999px;
+    }
+    .nav-links a:hover { background: var(--card); }
+    .hero {
+      position: relative;
+      display: grid;
+      grid-template-columns: minmax(0, 1.35fr) minmax(280px, .65fr);
+      gap: 46px;
+      padding: clamp(30px, 6vw, 68px);
+      background:
+        radial-gradient(circle at 100% 0%, rgba(169, 221, 213, .13), transparent 17rem),
+        var(--ink);
+      color: white;
+      border-radius: 34px;
+      box-shadow: var(--shadow);
+    }
+    .eyebrow {
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      width: fit-content;
+      padding: 7px 11px;
+      border-radius: 999px;
+      background: rgba(169, 221, 213, .14);
+      color: #c9f0e8;
+      font-size: .78rem;
+      font-weight: 800;
+      letter-spacing: .08em;
+      text-transform: uppercase;
+    }
+    .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--aqua); }
+    h1, h2, h3, p { margin-top: 0; }
+    h1 {
+      max-width: 760px;
+      margin: 20px 0 20px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(2.75rem, 7vw, 5.7rem);
+      line-height: 1.02;
+      letter-spacing: -.055em;
+      font-weight: 700;
+    }
+    h2 {
+      margin-bottom: 12px;
+      font-family: Georgia, "Times New Roman", serif;
+      font-size: clamp(2rem, 4vw, 3.15rem);
+      line-height: 1.02;
+      letter-spacing: -.035em;
+    }
+    h3 { margin-bottom: 8px; font-size: 1.1rem; line-height: 1.25; }
+    .hero-copy { max-width: 700px; font-size: 1.1rem; color: #dce7e9; }
+    .hero-note {
+      align-self: end;
+      position: relative;
+      z-index: 1;
+      padding: 24px;
+      border: 1px solid rgba(255,255,255,.15);
+      border-radius: 20px;
+      background: rgba(255,255,255,.07);
+      backdrop-filter: blur(8px);
+    }
+    .hero-note strong { display: block; margin-bottom: 6px; color: var(--aqua); font-size: 1.1rem; }
+    .hero-note p { margin: 0; color: #dce7e9; }
+    .stats {
+      display: grid;
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+      gap: 14px;
+      margin: 18px 0 54px;
+    }
+    .stat {
+      min-width: 0;
+      padding: 23px;
+      border: 1px solid rgba(21,44,59,.08);
+      border-radius: 20px;
+      background: var(--card);
+      box-shadow: 0 8px 24px rgba(21,44,59,.04);
+    }
+    .stat-label { color: var(--muted); font-size: .8rem; font-weight: 800; letter-spacing: .045em; text-transform: uppercase; }
+    .stat-value { display: block; margin: 8px 0 4px; font-family: Georgia, serif; font-size: 2.25rem; line-height: 1; letter-spacing: -.04em; }
+    .stat-caption { color: var(--muted); font-size: .86rem; }
+    .section { margin-top: 64px; scroll-margin-top: 24px; }
+    .section-head {
+      display: grid;
+      grid-template-columns: minmax(0, 1fr) minmax(260px, .62fr);
+      gap: 32px;
+      align-items: end;
+      margin-bottom: 24px;
+    }
+    .section-kicker { margin-bottom: 8px; color: var(--coral); font-size: .78rem; font-weight: 900; letter-spacing: .11em; text-transform: uppercase; }
+    .section-head p { margin: 0; color: var(--muted); }
+    .grid-2, .grid-3 { display: grid; gap: 18px; }
+    .grid-2 { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .grid-3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+    .card {
+      min-width: 0;
+      padding: 25px;
+      border: 1px solid var(--line);
+      border-radius: var(--radius);
+      background: var(--card);
+      box-shadow: 0 10px 30px rgba(21,44,59,.035);
+    }
+    .source-card { position: relative; padding-top: 62px; }
+    .source-index {
+      position: absolute;
+      top: 20px;
+      left: 22px;
+      width: 29px;
+      height: 29px;
+      display: grid;
+      place-items: center;
+      border-radius: 10px;
+      color: white;
+      background: var(--navy);
+      font-weight: 900;
+      font-size: .8rem;
+    }
+    .source-card p, .objective p, .limitation p { color: var(--muted); }
+    .source-card a { font-weight: 800; }
+    .pill {
+      display: inline-flex;
+      align-items: center;
+      width: fit-content;
+      max-width: 100%;
+      padding: 6px 9px;
+      border-radius: 999px;
+      background: #edf1ef;
+      color: var(--muted);
+      font-size: .76rem;
+      font-weight: 800;
+      overflow-wrap: anywhere;
+    }
+    .architecture {
+      overflow: hidden;
+      padding: 18px;
+      border: 1px solid var(--line);
+      border-radius: 28px;
+      background: linear-gradient(145deg, #fffdf8, #eef5f2);
+    }
+    .architecture svg { display: block; width: 100%; height: auto; }
+    .architecture text { font-family: Inter, ui-sans-serif, system-ui, sans-serif; fill: var(--ink); }
+    .architecture .small { fill: var(--muted); font-size: 13px; }
+    .architecture .title { font-size: 16px; font-weight: 850; }
+    .architecture .box { fill: #fffdf8; stroke: #b8c4c1; stroke-width: 1.5; }
+    .architecture .api { fill: #dff2ed; stroke: var(--teal); }
+    .architecture .model { fill: #edf3f5; stroke: var(--navy); }
+    .architecture .out { fill: #fbe5de; stroke: var(--coral); }
+    .architecture .line { fill: none; stroke: #80959b; stroke-width: 2; }
+    .objective { border-top: 6px solid var(--teal); }
+    .objective.recall { border-top-color: var(--coral); }
+    .objective-number { font-family: Georgia, serif; font-size: 2.8rem; color: var(--teal); line-height: 1; }
+    .recall .objective-number { color: var(--coral); }
+    .metric-list { display: grid; gap: 16px; }
+    .metric-row { display: grid; grid-template-columns: minmax(155px, .75fr) minmax(120px, 1.6fr) 58px; gap: 12px; align-items: center; }
+    .metric-label { font-size: .88rem; font-weight: 750; }
+    .track { position: relative; height: 13px; overflow: hidden; border-radius: 999px; background: #e9e5dd; }
+    .fill { height: 100%; border-radius: inherit; background: var(--teal); }
+    .fill.coral { background: var(--coral); }
+    .fill.mustard { background: var(--mustard); }
+    .metric-number { text-align: right; font-variant-numeric: tabular-nums; font-weight: 850; }
+    .chart-card { padding: 26px; }
+    .chart-title-row { display: flex; align-items: flex-start; justify-content: space-between; gap: 20px; margin-bottom: 18px; }
+    .chart-title-row p { margin: 0; color: var(--muted); }
+    .chart-legend { display: flex; flex-wrap: wrap; gap: 12px; color: var(--muted); font-size: .8rem; font-weight: 750; }
+    .legend-item { display: inline-flex; align-items: center; gap: 6px; }
+    .swatch { width: 22px; height: 4px; border-radius: 4px; background: var(--ink); }
+    .swatch.p50 { background: var(--teal); }
+    .swatch.threshold { background: var(--mustard); }
+    .swatch.band { height: 10px; background: rgba(44,139,134,.18); border: 1px solid rgba(44,139,134,.42); }
+    .controls { display: flex; flex-wrap: wrap; gap: 9px; margin: 18px 0; }
+    .control-button, .year-select {
+      border: 1px solid var(--line);
+      border-radius: 999px;
+      padding: 8px 13px;
+      color: var(--ink);
+      background: white;
+      cursor: pointer;
+      font-weight: 750;
+    }
+    .control-button[aria-pressed="true"] { border-color: var(--navy); background: var(--navy); color: white; }
+    .year-label { display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: .82rem; font-weight: 800; }
+    .chart-wrap { position: relative; width: 100%; min-height: 410px; }
+    canvas { display: block; width: 100%; height: 410px; border-radius: 14px; background: #fffefb; }
+    .tooltip {
+      position: absolute;
+      z-index: 3;
+      display: none;
+      pointer-events: none;
+      min-width: 175px;
+      padding: 11px 13px;
+      border: 1px solid var(--line);
+      border-radius: 12px;
+      background: rgba(255,253,248,.97);
+      box-shadow: var(--shadow);
+      font-size: .8rem;
+    }
+    .tooltip strong { display: block; margin-bottom: 4px; }
+    .chart-caption { margin: 13px 0 0; color: var(--muted); font-size: .86rem; }
+    .mae-group { display: grid; gap: 23px; }
+    .mae-variant { display: grid; gap: 8px; }
+    .variant-name { display: flex; align-items: center; justify-content: space-between; gap: 12px; font-weight: 850; }
+    .mae-bars { display: grid; gap: 8px; }
+    .mae-row { display: grid; grid-template-columns: 112px minmax(0, 1fr) 52px; gap: 10px; align-items: center; font-size: .82rem; }
+    .mae-track { height: 17px; border-radius: 6px; background: #ece8e0; overflow: hidden; }
+    .mae-fill { height: 100%; min-width: 2px; background: var(--navy); border-radius: inherit; }
+    .mae-fill.normal { background: var(--teal); }
+    .mae-fill.outbreak { background: var(--coral); }
+    .mae-value { text-align: right; font-weight: 850; font-variant-numeric: tabular-nums; }
+    .callout {
+      margin-top: 18px;
+      padding: 18px 20px;
+      border-left: 5px solid var(--mustard);
+      border-radius: 12px;
+      background: var(--mustard-soft);
+    }
+    .callout strong { display: block; margin-bottom: 4px; }
+    .confusions { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 18px; }
+    .matrix { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 7px; margin-top: 14px; }
+    .matrix-cell { min-height: 95px; display: grid; align-content: center; justify-items: center; padding: 10px; border-radius: 14px; text-align: center; }
+    .matrix-cell.good { background: var(--green-soft); }
+    .matrix-cell.warn { background: var(--coral-soft); }
+    .matrix-cell strong { font-family: Georgia, serif; font-size: 2rem; line-height: 1; }
+    .matrix-cell span { margin-top: 5px; color: var(--muted); font-size: .77rem; font-weight: 750; }
+    .year-bars { display: grid; gap: 18px; }
+    .year-row { display: grid; grid-template-columns: 52px minmax(0,1fr) 86px; gap: 12px; align-items: center; }
+    .year-track { height: 28px; overflow: hidden; border-radius: 8px; background: #dfe9e6; }
+    .year-outbreak { height: 100%; background: var(--coral); }
+    .year-count { text-align: right; font-weight: 850; font-size: .86rem; }
+    .coverage-grid { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: 14px; }
+    .coverage-card { padding: 18px; border-radius: 16px; background: #f2f1eb; }
+    .coverage-card strong { display: block; font-size: 1.25rem; }
+    .coverage-card p { margin: 5px 0 0; color: var(--muted); font-size: .84rem; }
+    .coverage-scale { position: relative; height: 10px; margin: 16px 0 9px; border-radius: 999px; background: #ddd8cf; }
+    .coverage-actual { height: 100%; border-radius: inherit; background: var(--teal); }
+    .coverage-target { position: absolute; top: -5px; width: 2px; height: 20px; background: var(--coral); }
+    .live-list { display: grid; gap: 15px; }
+    .live-row { padding: 20px; border: 1px solid var(--line); border-radius: 17px; background: #fffefb; }
+    .live-top { display: flex; justify-content: space-between; gap: 15px; align-items: flex-start; }
+    .live-date { font-weight: 900; }
+    .live-status { padding: 5px 8px; border-radius: 999px; background: var(--coral-soft); color: var(--danger); font-size: .74rem; font-weight: 900; }
+    .live-status.no-alert { background: var(--green-soft); color: #316c48; }
+    .range { position: relative; height: 42px; margin: 19px 0 9px; border-top: 2px solid #ded9cf; }
+    .range-point { position: absolute; top: -8px; width: 3px; height: 17px; background: var(--ink); }
+    .range-point.p50 { background: var(--teal); }
+    .range-point.p80 { background: var(--navy); }
+    .range-point.p90 { background: var(--coral); }
+    .range-point.threshold { background: var(--mustard); }
+    .range-labels { display: flex; flex-wrap: wrap; gap: 6px 12px; margin: -8px 0 10px; color: var(--muted); font-size: .74rem; font-weight: 800; }
+    .live-meta { display: flex; flex-wrap: wrap; gap: 7px; color: var(--muted); font-size: .78rem; }
+    .warning {
+      padding: 24px;
+      border: 1px solid #e0b4a8;
+      border-radius: 20px;
+      background: #fff5f1;
+    }
+    .warning h3 { color: var(--danger); }
+    .warning p:last-child { margin-bottom: 0; }
+    .file-table-wrap { overflow-x: auto; border: 1px solid var(--line); border-radius: 20px; background: var(--card); }
+    table { width: 100%; border-collapse: collapse; min-width: 720px; }
+    th, td { padding: 15px 17px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: top; }
+    th { color: var(--muted); background: #f2f1eb; font-size: .75rem; letter-spacing: .06em; text-transform: uppercase; }
+    tr:last-child td { border-bottom: 0; }
+    td:first-child { font-weight: 800; }
+    .file-link { overflow-wrap: anywhere; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .82rem; }
+    .footer { margin-top: 70px; padding-top: 24px; border-top: 1px solid var(--line); color: var(--muted); font-size: .84rem; }
+    .footer-grid { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
+    .sr-only { position: absolute; width: 1px; height: 1px; padding: 0; margin: -1px; overflow: hidden; clip: rect(0,0,0,0); white-space: nowrap; border: 0; }
+
+    @media (max-width: 900px) {
+      .hero, .section-head { grid-template-columns: 1fr; }
+      .stats { grid-template-columns: repeat(2, minmax(0,1fr)); }
+      .grid-3 { grid-template-columns: 1fr; }
+      .architecture { overflow-x: auto; }
+      .architecture svg { min-width: 780px; }
+    }
+    @media (max-width: 680px) {
+      .page { width: min(100% - 20px, 1180px); padding-top: 14px; }
+      .nav { align-items: flex-start; }
+      .nav-links { display: none; }
+      .hero { padding: 30px 24px; border-radius: 25px; }
+      .stats, .grid-2, .confusions, .coverage-grid { grid-template-columns: 1fr; }
+      .section { margin-top: 48px; }
+      .card, .chart-card { padding: 20px; }
+      .metric-row { grid-template-columns: minmax(112px,.8fr) minmax(80px,1fr) 50px; }
+      .chart-title-row, .live-top { flex-direction: column; }
+      .chart-wrap, canvas { min-height: 350px; height: 350px; }
+      .mae-row { grid-template-columns: 94px minmax(0,1fr) 48px; }
+    }
+    @media print {
+      body { background: white; }
+      .page { width: 100%; padding: 0; }
+      .nav-links, .controls { display: none; }
+      .hero, .card, .architecture { box-shadow: none; break-inside: avoid; }
+      .section { break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <nav class="nav" aria-label="Explainer navigation">
+      <div class="brand"><span class="brand-mark">PR</span><span>Dengue Signal Lab</span></div>
+      <div class="nav-links">
+        <a href="#architecture">Architecture</a>
+        <a href="#results">Results</a>
+        <a href="#validation">Validation</a>
+        <a href="#files">Relevant files</a>
+      </div>
+    </nav>
+
+    <header class="hero">
+      <div>
+        <span class="eyebrow"><span class="dot"></span>API-only operational model</span>
+        <h1>Puerto Rico dengue forecast, explained.</h1>
+        <p class="hero-copy">
+          This page covers only the new Puerto Rico-wide system trained from public
+          health and weather APIs. It does not use the historical DengAI/Kaggle city
+          dataset or the San Juan/Iquitos notebook results.
+        </p>
+      </div>
+      <aside class="hero-note">
+        <strong>Two answers, kept separate</strong>
+        <p><b>MAE-focused:</b> how many cases are likely? <br><b>Recall-focused:</b> should the system warn about an outbreak?</p>
+      </aside>
+    </header>
+
+    <section class="stats" aria-label="Key model facts">
+      <div class="stat"><span class="stat-label">Official training history</span><span class="stat-value" id="trainingRows">—</span><span class="stat-caption">complete Puerto Rico weeks</span></div>
+      <div class="stat"><span class="stat-label">Best case MAE</span><span class="stat-value" id="bestMae">—</span><span class="stat-caption">with eight exact recent weeks</span></div>
+      <div class="stat"><span class="stat-label">Best classifier F1</span><span class="stat-value" id="bestF1">—</span><span class="stat-caption">weather + recent cases</span></div>
+      <div class="stat"><span class="stat-label">Held-out weeks</span><span class="stat-value">125</span><span class="stat-caption">2024 through May 2026</span></div>
+    </section>
+
+    <section class="section" id="sources">
+      <div class="section-head">
+        <div><div class="section-kicker">Inputs</div><h2>Two live API sources</h2></div>
+        <p>The operational target is the entire island. The pipeline uses the same source families for historical training and current scoring.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card source-card">
+          <span class="source-index">01</span>
+          <h3>Puerto Rico Department of Health</h3>
+          <p>Daily PCR and IgM dengue counts are added together, then kept only when all seven days form a complete Monday–Sunday week.</p>
+          <a href="https://biostatistics.salud.pr.gov/swagger/index.html">Official API documentation ↗</a>
+        </article>
+        <article class="card source-card">
+          <span class="source-index">02</span>
+          <h3>Open-Meteo</h3>
+          <p>Temperature, rainfall, humidity, and evapotranspiration are sampled across San Juan, Arecibo, Mayagüez, Ponce, Caguas, and Fajardo.</p>
+          <a href="https://open-meteo.com/">Weather API documentation ↗</a>
+        </article>
+        <article class="card source-card">
+          <span class="source-index">03</span>
+          <h3>Time-safe weekly features</h3>
+          <p>Weather uses current, 2-, 4-, and 8-week lags plus rolling summaries. Case features use only earlier official weeks.</p>
+          <span class="pill">No future validation values are used</span>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="section-head">
+        <div><div class="section-kicker">Architecture</div><h2>One pipeline, two objectives</h2></div>
+        <p>The system routes between weather-only and case-aware variants based on data availability, then produces a case estimate and a separate outbreak alert.</p>
+      </div>
+      <figure class="architecture">
+        <svg viewBox="0 0 1080 590" role="img" aria-labelledby="architectureTitle architectureDescription">
+          <title id="architectureTitle">Puerto Rico operational dengue model architecture</title>
+          <desc id="architectureDescription">Official case and weather APIs feed weekly features. The pipeline selects weather-only or recent-case-aware models and produces case quantiles and a recall-focused outbreak alert.</desc>
+          <rect class="box api" x="50" y="35" width="290" height="92" rx="18"/>
+          <text class="title" x="195" y="69" text-anchor="middle">Health API</text>
+          <text class="small" x="195" y="94" text-anchor="middle">Official PCR + IgM cases</text>
+          <text class="small" x="195" y="113" text-anchor="middle">385 complete island weeks</text>
+
+          <rect class="box api" x="740" y="35" width="290" height="92" rx="18"/>
+          <text class="title" x="885" y="69" text-anchor="middle">Weather API</text>
+          <text class="small" x="885" y="94" text-anchor="middle">Six Puerto Rico locations</text>
+          <text class="small" x="885" y="113" text-anchor="middle">Temperature · rain · humidity · ET₀</text>
+
+          <path class="line" d="M195 127 C195 175 405 154 468 201"/>
+          <path class="line" d="M885 127 C885 175 675 154 612 201"/>
+          <rect class="box" x="390" y="202" width="300" height="98" rx="18"/>
+          <text class="title" x="540" y="237" text-anchor="middle">Leakage-safe features</text>
+          <text class="small" x="540" y="262" text-anchor="middle">Weather lags remain separate from case lags</text>
+          <text class="small" x="540" y="282" text-anchor="middle">Expanding-year validation</text>
+
+          <path class="line" d="M540 300 L540 343"/>
+          <rect class="box model" x="380" y="345" width="320" height="78" rx="18"/>
+          <text class="title" x="540" y="375" text-anchor="middle">Availability router</text>
+          <text class="small" x="540" y="400" text-anchor="middle">Are eight exact earlier case weeks available?</text>
+
+          <path class="line" d="M380 384 C285 384 245 427 245 462"/>
+          <path class="line" d="M700 384 C795 384 835 427 835 462"/>
+          <text class="small" x="325" y="414" text-anchor="middle">No → weather only</text>
+          <text class="small" x="755" y="414" text-anchor="middle">Yes → weather + cases</text>
+
+          <rect class="box out" x="65" y="465" width="360" height="92" rx="18"/>
+          <text class="title" x="245" y="498" text-anchor="middle">MAE-focused case forecast</text>
+          <text class="small" x="245" y="523" text-anchor="middle">P50 median + P80/P90 upper estimates</text>
+          <text class="small" x="245" y="543" text-anchor="middle">Compared with the seasonal case threshold</text>
+
+          <rect class="box out" x="655" y="465" width="360" height="92" rx="18"/>
+          <text class="title" x="835" y="498" text-anchor="middle">Recall-focused outbreak alert</text>
+          <text class="small" x="835" y="523" text-anchor="middle">Calibrated probability + recall gate</text>
+          <text class="small" x="835" y="543" text-anchor="middle">Independent from the P50 case estimate</text>
+        </svg>
+      </figure>
+
+      <div class="grid-2" style="margin-top:18px">
+        <article class="card objective">
+          <div class="objective-number">01</div>
+          <h3>MAE-focused case model</h3>
+          <p>P50 is a median forecast from a gradient-boosted quantile regressor. With recent reports, it predicts the change from last week and adds that change to the last observed count.</p>
+          <span class="pill">Primary score: mean absolute error</span>
+        </article>
+        <article class="card objective recall">
+          <div class="objective-number">02</div>
+          <h3>Recall-focused alert model</h3>
+          <p>A calibrated logistic classifier estimates outbreak probability. Its alert gate is selected on later held-out weeks to target at least 80% recall.</p>
+          <span class="pill">Primary policy: catch outbreaks, accept more alerts</span>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="results">
+      <div class="section-head">
+        <div><div class="section-kicker">Held-out results</div><h2>Recent cases change the forecast</h2></div>
+        <p>Each result uses 125 later weeks that were not used to fit that fold. Lower MAE is better; higher precision, recall, F1, and PR-AUC are better.</p>
+      </div>
+      <div class="grid-2">
+        <article class="card chart-card">
+          <div class="chart-title-row"><div><h3>Case-count error</h3><p>P50 MAE, measured in weekly cases</p></div><span class="pill">↓ lower is better</span></div>
+          <div class="mae-group" id="maeChart"></div>
+          <div class="callout"><strong>The honest conclusion</strong>The recent-case model reaches 10.69 MAE and slightly beats repeating last week (10.90). Weather alone misses the scale of the 2024 surge and reaches 59.81 MAE.</div>
+        </article>
+        <article class="card chart-card">
+          <div class="chart-title-row"><div><h3>Outbreak classifier</h3><p>Alert performance on the same later weeks</p></div><span class="pill">target recall ≥ 80%</span></div>
+          <div class="metric-list" id="classifierChart"></div>
+          <p class="chart-caption">The case-aware classifier improves precision and F1. Weather-only recall remains high, but it issues more false alarms.</p>
+        </article>
+      </div>
+    </section>
+
+    <section class="section" id="validation">
+      <div class="section-head">
+        <div><div class="section-kicker">Prediction vs. actual</div><h2>Explore every held-out week</h2></div>
+        <p>Switch model variants or isolate a year. The shaded region spans P80 to P90; it is an experimental upper range, not a guaranteed interval.</p>
+      </div>
+      <article class="card chart-card">
+        <div class="chart-title-row">
+          <div><h3>Weekly dengue cases</h3><p id="chartSummary">Actual cases compared with model output</p></div>
+          <div class="chart-legend" aria-label="Chart legend">
+            <span class="legend-item"><span class="swatch"></span>Actual</span>
+            <span class="legend-item"><span class="swatch p50"></span>P50</span>
+            <span class="legend-item"><span class="swatch threshold"></span>Threshold</span>
+            <span class="legend-item"><span class="swatch band"></span>P80–P90</span>
+          </div>
+        </div>
+        <div class="controls" aria-label="Validation chart controls">
+          <button class="control-button" type="button" data-variant="weather_plus_recent_cases" aria-pressed="true">Weather + recent cases</button>
+          <button class="control-button" type="button" data-variant="weather_only" aria-pressed="false">Weather only</button>
+          <label class="year-label" for="yearSelect">Year <select class="year-select" id="yearSelect"><option value="all">All held-out weeks</option><option value="2024">2024</option><option value="2025">2025</option><option value="2026">2026 through May</option></select></label>
+        </div>
+        <div class="chart-wrap"><canvas id="validationChart" role="img" aria-label="Actual and predicted weekly dengue cases over held-out time"></canvas><div class="tooltip" id="chartTooltip"></div></div>
+        <p class="chart-caption">Hover over the chart for exact values. On touch devices, tap near a week.</p>
+      </article>
+
+      <div class="grid-2" style="margin-top:18px">
+        <article class="card chart-card">
+          <div class="chart-title-row"><div><h3>Why every 2024 week is labeled outbreak</h3><p>Actual cases exceeded thresholds learned from earlier years</p></div></div>
+          <div class="year-bars" id="outbreakYearChart"></div>
+          <div class="callout"><strong>Not a coding rule that forces 52 weeks</strong>In 2024, weekly cases ranged from 43 to 214 while the earlier seasonal thresholds ranged from 9 to 50. Every week genuinely crossed its time-safe threshold.</div>
+        </article>
+        <article class="card chart-card">
+          <div class="chart-title-row"><div><h3>Upper-range coverage</h3><p>How often actual cases fell below P80 or P90</p></div></div>
+          <div class="coverage-grid" id="coverageChart"></div>
+          <p class="chart-caption">Red tick = intended target. Filled bar = observed coverage. Both variants under-cover, especially weather only.</p>
+        </article>
+      </div>
+
+      <div class="confusions" id="confusionMatrices" style="margin-top:18px"></div>
+    </section>
+
+    <section class="section" id="live">
+      <div class="section-head">
+        <div><div class="section-kicker">Operational example</div><h2>What one API run returns</h2></div>
+        <p>These are the latest committed example rows for the champion. They will change as the scheduled pipeline receives new API data.</p>
+      </div>
+      <article class="card"><div class="live-list" id="livePredictions"></div></article>
+    </section>
+
+    <section class="section" id="limitations">
+      <div class="section-head">
+        <div><div class="section-kicker">Interpret carefully</div><h2>What the results do not prove</h2></div>
+        <p>This is a research forecasting system, not an official Puerto Rico Department of Health outbreak declaration.</p>
+      </div>
+      <div class="grid-3">
+        <article class="warning limitation"><h3>Delayed cases weaken counts</h3><p>When eight exact recent case weeks are unavailable, routing falls back to weather only. Its case MAE is much worse, so the output is explicitly marked <code>limited_no_exact_recent_cases</code>.</p></article>
+        <article class="warning limitation"><h3>Upper quantiles need calibration</h3><p>P80 and P90 do not yet contain 80% and 90% of held-out outcomes. Treat them as scenario estimates, not statistical guarantees.</p></article>
+        <article class="warning limitation"><h3>The label is statistical</h3><p>An outbreak means cases meet or exceed the historical 75th percentile for that seasonal neighborhood using earlier years only. It is not a clinical definition.</p></article>
+      </div>
+    </section>
+
+    <section class="section" id="files">
+      <div class="section-head">
+        <div><div class="section-kicker">Code map</div><h2>Relevant files</h2></div>
+        <p>Start with the orchestrator for the full flow, then open the model file for training, scoring, MAE monitoring, and promotion logic.</p>
+      </div>
+      <div class="file-table-wrap">
+        <table>
+          <thead><tr><th>File</th><th>What to look for</th><th>Relevant section</th></tr></thead>
+          <tbody>
+            <tr><td><a class="file-link" href="../src/continuous_pipeline.py">src/continuous_pipeline.py</a></td><td>API ingestion, weekly prediction, monthly retraining, and monitoring commands</td><td><code>ingest_sources</code>, <code>train_and_guard</code>, <code>predict_and_monitor</code></td></tr>
+            <tr><td><a class="file-link" href="../src/official_case_data.py">src/official_case_data.py</a></td><td>Official health API download, PCR + IgM normalization, complete-week rules, revision audit</td><td><code>fetch_puerto_rico_snapshot</code>, <code>merge_case_snapshot</code></td></tr>
+            <tr><td><a class="file-link" href="../src/near_realtime_outbreak_detection.py">src/near_realtime_outbreak_detection.py</a></td><td>Weather fields, independent lags, case features, calibrated classifier, recall gate</td><td><code>weather_feature_columns</code>, <code>choose_recall_gate</code>, <code>fit_time_aware_detector</code></td></tr>
+            <tr><td><a class="file-link" href="../src/puerto_rico_operational.py">src/puerto_rico_operational.py</a></td><td>Puerto Rico aggregation, P50/P80/P90 models, validation, live routing, promotion guardrails</td><td><code>fit_time_aware_case_forecaster</code>, <code>score_champion</code>, <code>evaluate_promotion</code></td></tr>
+            <tr><td><a class="file-link" href="../config/operations.json">config/operations.json</a></td><td>Six weather locations, 80% recall target, reporting delay, MAE tolerances</td><td>Operational policy values</td></tr>
+            <tr><td><a class="file-link" href="../models/operational/pr/champion.json">models/operational/pr/champion.json</a></td><td>Current model version, cutoff, gates, and held-out metrics displayed here</td><td>Champion metadata</td></tr>
+            <tr><td><a class="file-link" href="../models/operational/pr/validation_predictions.csv">models/operational/pr/validation_predictions.csv</a></td><td>All 250 time-held-out case forecasts behind the interactive graph</td><td>125 rows per variant</td></tr>
+            <tr><td><a class="file-link" href="../data/operational/predictions.csv">data/operational/predictions.csv</a></td><td>Versioned live P50/P80/P90 estimates, reliability, probabilities, alerts, and later outcomes</td><td>Operational prediction log</td></tr>
+            <tr><td><a class="file-link" href="../.github/workflows/weekly-operational-update.yml">.github/workflows/weekly-operational-update.yml</a></td><td>Scheduled API refresh, prediction, monitoring, tests, and bot commit</td><td>Weekly automation</td></tr>
+            <tr><td><a class="file-link" href="../.github/workflows/monthly-guarded-retraining.yml">.github/workflows/monthly-guarded-retraining.yml</a></td><td>Scheduled candidate training and guarded promotion</td><td>Monthly automation</td></tr>
+            <tr><td><a class="file-link" href="../src/generate_api_model_explainer.py">src/generate_api_model_explainer.py</a></td><td>Regenerates this page from the current champion and validation artifacts</td><td><code>build_explainer</code></td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <footer class="footer">
+      <div class="footer-grid"><span id="modelFooter">Puerto Rico operational model</span><span>API-only explainer · research use</span></div>
+    </footer>
+  </main>
+
+  <script>
+    const MODEL = {"case_forecast_schema_version":1,"case_source_publication_date":"2026-06-04T15:56:55.527867Z","created_at_utc":"2026-07-18T09:52:30.028137+00:00","geography":"pr","geography_name":"Puerto Rico","model_schema_version":3,"model_version":"pr-a13c7f62f242","outbreak_definition":"seasonal_prior_years_q75","training_data_cutoff":"2026-05-18","training_rows":385,"training_weather_cache_state":"fresh_cache","weather_only_alert_gate":0.74,"weather_only_case_forecast_metrics":{"held_out_rows":125.0,"mae":59.810027911089264,"median_absolute_error":44.91864661153087,"normal_week_mae":14.239584599316384,"outbreak_week_mae":72.96438268149794,"p50_threshold_precision":1.0,"p50_threshold_recall":0.35051546391752575,"p80_coverage":0.232,"p80_pinball_loss":39.39515269557012,"p90_coverage":0.28,"p90_pinball_loss":40.0578849185918,"persistence_mae":10.904},"weather_only_metrics":{"brier":0.17218870199273453,"f1":0.8516746411483254,"held_out_rows":125.0,"pr_auc":0.7614869596487461,"precision":0.7946428571428571,"recall":0.9175257731958762},"weather_plus_recent_cases_alert_gate":0.78,"weather_plus_recent_cases_case_forecast_metrics":{"held_out_rows":125.0,"mae":10.693049274267008,"median_absolute_error":7.415868698971213,"normal_week_mae":6.961101974273012,"outbreak_week_mae":11.770312412409599,"p50_threshold_precision":0.9591836734693877,"p50_threshold_recall":0.9690721649484536,"p80_coverage":0.688,"p80_pinball_loss":4.622034600311933,"p90_coverage":0.76,"p90_pinball_loss":3.7141223651753457,"persistence_mae":10.904},"weather_plus_recent_cases_metrics":{"brier":0.1593307863997724,"f1":0.88,"held_out_rows":125.0,"pr_auc":0.8473899208329043,"precision":0.8543689320388349,"recall":0.9072164948453608}};
+    const VALIDATION = [{"date":"2024-01-01","year":2024,"variant":"weather_only","actual":52.0,"threshold":29.5,"outbreak":1,"p50":19.345,"p80":37.497,"p90":40.367},{"date":"2024-01-08","year":2024,"variant":"weather_only","actual":45.0,"threshold":27.0,"outbreak":1,"p50":18.778,"p80":33.353,"p90":34.641},{"date":"2024-01-15","year":2024,"variant":"weather_only","actual":58.0,"threshold":25.0,"outbreak":1,"p50":21.974,"p80":30.697,"p90":38.422},{"date":"2024-01-22","year":2024,"variant":"weather_only","actual":63.0,"threshold":24.0,"outbreak":1,"p50":20.961,"p80":26.796,"p90":30.339},{"date":"2024-01-29","year":2024,"variant":"weather_only","actual":67.0,"threshold":24.0,"outbreak":1,"p50":22.081,"p80":26.878,"p90":29.896},{"date":"2024-02-05","year":2024,"variant":"weather_only","actual":55.0,"threshold":23.0,"outbreak":1,"p50":22.034,"p80":22.353,"p90":26.548},{"date":"2024-02-12","year":2024,"variant":"weather_only","actual":47.0,"threshold":23.0,"outbreak":1,"p50":19.544,"p80":20.772,"p90":25.678},{"date":"2024-02-19","year":2024,"variant":"weather_only","actual":53.0,"threshold":20.0,"outbreak":1,"p50":17.928,"p80":18.792,"p90":20.985},{"date":"2024-02-26","year":2024,"variant":"weather_only","actual":69.0,"threshold":17.0,"outbreak":1,"p50":11.589,"p80":13.828,"p90":19.787},{"date":"2024-03-04","year":2024,"variant":"weather_only","actual":62.0,"threshold":15.0,"outbreak":1,"p50":8.93,"p80":12.735,"p90":17.686},{"date":"2024-03-11","year":2024,"variant":"weather_only","actual":53.0,"threshold":13.0,"outbreak":1,"p50":9.614,"p80":12.168,"p90":17.335},{"date":"2024-03-18","year":2024,"variant":"weather_only","actual":43.0,"threshold":11.0,"outbreak":1,"p50":9.66,"p80":9.66,"p90":13.25},{"date":"2024-03-25","year":2024,"variant":"weather_only","actual":65.0,"threshold":10.0,"outbreak":1,"p50":11.574,"p80":12.614,"p90":16.33},{"date":"2024-04-01","year":2024,"variant":"weather_only","actual":78.0,"threshold":10.0,"outbreak":1,"p50":8.957,"p80":10.257,"p90":13.751},{"date":"2024-04-08","year":2024,"variant":"weather_only","actual":66.0,"threshold":10.0,"outbreak":1,"p50":8.292,"p80":8.659,"p90":11.35},{"date":"2024-04-15","year":2024,"variant":"weather_only","actual":65.0,"threshold":9.0,"outbreak":1,"p50":10.456,"p80":10.456,"p90":13.44},{"date":"2024-04-22","year":2024,"variant":"weather_only","actual":58.0,"threshold":10.0,"outbreak":1,"p50":11.095,"p80":12.042,"p90":13.777},{"date":"2024-04-29","year":2024,"variant":"weather_only","actual":74.0,"threshold":11.0,"outbreak":1,"p50":10.662,"p80":19.577,"p90":19.577},{"date":"2024-05-06","year":2024,"variant":"weather_only","actual":68.0,"threshold":11.0,"outbreak":1,"p50":10.113,"p80":24.845,"p90":24.845},{"date":"2024-05-13","year":2024,"variant":"weather_only","actual":83.0,"threshold":11.0,"outbreak":1,"p50":12.586,"p80":24.008,"p90":24.12},{"date":"2024-05-20","year":2024,"variant":"weather_only","actual":106.0,"threshold":11.0,"outbreak":1,"p50":11.043,"p80":26.038,"p90":30.943},{"date":"2024-05-27","year":2024,"variant":"weather_only","actual":124.0,"threshold":11.0,"outbreak":1,"p50":13.87,"p80":24.762,"p90":30.912},{"date":"2024-06-03","year":2024,"variant":"weather_only","actual":95.0,"threshold":11.0,"outbreak":1,"p50":15.124,"p80":26.317,"p90":33.843},{"date":"2024-06-10","year":2024,"variant":"weather_only","actual":87.0,"threshold":11.0,"outbreak":1,"p50":13.36,"p80":22.404,"p90":28.48},{"date":"2024-06-17","year":2024,"variant":"weather_only","actual":117.0,"threshold":11.0,"outbreak":1,"p50":13.751,"p80":19.697,"p90":31.548},{"date":"2024-06-24","year":2024,"variant":"weather_only","actual":119.0,"threshold":11.0,"outbreak":1,"p50":17.372,"p80":21.489,"p90":33.365},{"date":"2024-07-01","year":2024,"variant":"weather_only","actual":144.0,"threshold":11.0,"outbreak":1,"p50":22.512,"p80":24.089,"p90":28.496},{"date":"2024-07-08","year":2024,"variant":"weather_only","actual":127.0,"threshold":11.0,"outbreak":1,"p50":15.507,"p80":18.4,"p90":25.103},{"date":"2024-07-15","year":2024,"variant":"weather_only","actual":165.0,"threshold":11.0,"outbreak":1,"p50":22.042,"p80":27.586,"p90":32.447},{"date":"2024-07-22","year":2024,"variant":"weather_only","actual":153.0,"threshold":11.0,"outbreak":1,"p50":24.605,"p80":31.208,"p90":37.077},{"date":"2024-07-29","year":2024,"variant":"weather_only","actual":147.0,"threshold":15.0,"outbreak":1,"p50":23.136,"p80":23.136,"p90":27.584},{"date":"2024-08-05","year":2024,"variant":"weather_only","actual":129.0,"threshold":16.0,"outbreak":1,"p50":24.345,"p80":35.69,"p90":38.218},{"date":"2024-08-12","year":2024,"variant":"weather_only","actual":157.0,"threshold":17.0,"outbreak":1,"p50":21.371,"p80":25.443,"p90":30.973},{"date":"2024-08-19","year":2024,"variant":"weather_only","actual":163.0,"threshold":18.0,"outbreak":1,"p50":21.982,"p80":29.786,"p90":37.5},{"date":"2024-08-26","year":2024,"variant":"weather_only","actual":141.0,"threshold":20.0,"outbreak":1,"p50":21.365,"p80":31.327,"p90":34.921},{"date":"2024-09-02","year":2024,"variant":"weather_only","actual":147.0,"threshold":22.0,"outbreak":1,"p50":21.238,"p80":27.792,"p90":33.171},{"date":"2024-09-09","year":2024,"variant":"weather_only","actual":177.0,"threshold":28.0,"outbreak":1,"p50":22.193,"p80":36.097,"p90":36.097},{"date":"2024-09-16","year":2024,"variant":"weather_only","actual":178.0,"threshold":31.0,"outbreak":1,"p50":21.243,"p80":35.771,"p90":37.986},{"date":"2024-09-23","year":2024,"variant":"weather_only","actual":204.0,"threshold":33.0,"outbreak":1,"p50":20.246,"p80":30.034,"p90":37.749},{"date":"2024-09-30","year":2024,"variant":"weather_only","actual":214.0,"threshold":36.0,"outbreak":1,"p50":26.908,"p80":40.388,"p90":40.388},{"date":"2024-10-07","year":2024,"variant":"weather_only","actual":191.0,"threshold":36.0,"outbreak":1,"p50":28.282,"p80":36.776,"p90":37.743},{"date":"2024-10-14","year":2024,"variant":"weather_only","actual":187.0,"threshold":38.0,"outbreak":1,"p50":22.475,"p80":35.601,"p90":38.091},{"date":"2024-10-21","year":2024,"variant":"weather_only","actual":170.0,"threshold":42.0,"outbreak":1,"p50":26.727,"p80":37.225,"p90":37.225},{"date":"2024-10-28","year":2024,"variant":"weather_only","actual":172.0,"threshold":43.0,"outbreak":1,"p50":21.876,"p80":26.616,"p90":31.073},{"date":"2024-11-04","year":2024,"variant":"weather_only","actual":141.0,"threshold":49.0,"outbreak":1,"p50":20.303,"p80":36.454,"p90":45.905},{"date":"2024-11-11","year":2024,"variant":"weather_only","actual":156.0,"threshold":49.0,"outbreak":1,"p50":28.37,"p80":45.433,"p90":49.387},{"date":"2024-11-18","year":2024,"variant":"weather_only","actual":126.0,"threshold":50.0,"outbreak":1,"p50":24.208,"p80":46.333,"p90":49.686},{"date":"2024-11-25","year":2024,"variant":"weather_only","actual":161.0,"threshold":50.0,"outbreak":1,"p50":26.179,"p80":46.874,"p90":60.805},{"date":"2024-12-02","year":2024,"variant":"weather_only","actual":170.0,"threshold":50.0,"outbreak":1,"p50":27.711,"p80":52.904,"p90":60.387},{"date":"2024-12-09","year":2024,"variant":"weather_only","actual":152.0,"threshold":44.0,"outbreak":1,"p50":25.281,"p80":49.054,"p90":54.908},{"date":"2024-12-16","year":2024,"variant":"weather_only","actual":156.0,"threshold":42.0,"outbreak":1,"p50":31.278,"p80":45.644,"p90":55.397},{"date":"2024-12-23","year":2024,"variant":"weather_only","actual":128.0,"threshold":37.0,"outbreak":1,"p50":19.528,"p80":39.496,"p90":50.876},{"date":"2024-12-30","year":2025,"variant":"weather_only","actual":125.0,"threshold":35.25,"outbreak":1,"p50":24.433,"p80":36.776,"p90":62.408},{"date":"2025-01-06","year":2025,"variant":"weather_only","actual":120.0,"threshold":29.75,"outbreak":1,"p50":18.282,"p80":37.74,"p90":58.328},{"date":"2025-01-13","year":2025,"variant":"weather_only","actual":131.0,"threshold":28.0,"outbreak":1,"p50":29.414,"p80":51.591,"p90":60.317},{"date":"2025-01-20","year":2025,"variant":"weather_only","actual":133.0,"threshold":26.5,"outbreak":1,"p50":30.624,"p80":48.148,"p90":58.949},{"date":"2025-01-27","year":2025,"variant":"weather_only","actual":129.0,"threshold":25.0,"outbreak":1,"p50":24.776,"p80":43.185,"p90":54.694},{"date":"2025-02-03","year":2025,"variant":"weather_only","actual":104.0,"threshold":24.75,"outbreak":1,"p50":26.026,"p80":46.374,"p90":59.544},{"date":"2025-02-10","year":2025,"variant":"weather_only","actual":92.0,"threshold":24.0,"outbreak":1,"p50":21.109,"p80":33.208,"p90":46.527},{"date":"2025-02-17","year":2025,"variant":"weather_only","actual":92.0,"threshold":23.75,"outbreak":1,"p50":13.182,"p80":20.271,"p90":29.429},{"date":"2025-02-24","year":2025,"variant":"weather_only","actual":89.0,"threshold":22.75,"outbreak":1,"p50":13.342,"p80":19.019,"p90":32.531},{"date":"2025-03-03","year":2025,"variant":"weather_only","actual":76.0,"threshold":21.25,"outbreak":1,"p50":14.621,"p80":22.687,"p90":36.733},{"date":"2025-03-10","year":2025,"variant":"weather_only","actual":68.0,"threshold":18.0,"outbreak":1,"p50":12.709,"p80":36.333,"p90":37.038},{"date":"2025-03-17","year":2025,"variant":"weather_only","actual":72.0,"threshold":13.75,"outbreak":1,"p50":13.222,"p80":21.414,"p90":29.794},{"date":"2025-03-24","year":2025,"variant":"weather_only","actual":45.0,"threshold":12.0,"outbreak":1,"p50":11.101,"p80":19.681,"p90":30.806},{"date":"2025-03-31","year":2025,"variant":"weather_only","actual":57.0,"threshold":11.75,"outbreak":1,"p50":12.981,"p80":16.194,"p90":34.923},{"date":"2025-04-07","year":2025,"variant":"weather_only","actual":47.0,"threshold":11.75,"outbreak":1,"p50":9.275,"p80":18.578,"p90":35.98},{"date":"2025-04-14","year":2025,"variant":"weather_only","actual":48.0,"threshold":11.75,"outbreak":1,"p50":12.233,"p80":36.771,"p90":45.24},{"date":"2025-04-21","year":2025,"variant":"weather_only","actual":45.0,"threshold":15.0,"outbreak":1,"p50":15.309,"p80":32.695,"p90":32.695},{"date":"2025-04-28","year":2025,"variant":"weather_only","actual":46.0,"threshold":15.25,"outbreak":1,"p50":25.029,"p80":59.793,"p90":59.793},{"date":"2025-05-05","year":2025,"variant":"weather_only","actual":41.0,"threshold":13.0,"outbreak":1,"p50":26.484,"p80":58.618,"p90":58.618},{"date":"2025-05-12","year":2025,"variant":"weather_only","actual":50.0,"threshold":13.0,"outbreak":1,"p50":24.01,"p80":63.759,"p90":63.759},{"date":"2025-05-19","year":2025,"variant":"weather_only","actual":41.0,"threshold":13.0,"outbreak":1,"p50":21.368,"p80":56.265,"p90":56.265},{"date":"2025-05-26","year":2025,"variant":"weather_only","actual":44.0,"threshold":13.0,"outbreak":1,"p50":23.394,"p80":71.364,"p90":71.364},{"date":"2025-06-02","year":2025,"variant":"weather_only","actual":44.0,"threshold":13.0,"outbreak":1,"p50":23.891,"p80":40.389,"p90":40.389},{"date":"2025-06-09","year":2025,"variant":"weather_only","actual":70.0,"threshold":13.0,"outbreak":1,"p50":20.537,"p80":39.245,"p90":39.245},{"date":"2025-06-16","year":2025,"variant":"weather_only","actual":63.0,"threshold":13.0,"outbreak":1,"p50":12.421,"p80":33.924,"p90":33.924},{"date":"2025-06-23","year":2025,"variant":"weather_only","actual":46.0,"threshold":13.75,"outbreak":1,"p50":7.738,"p80":22.409,"p90":33.05},{"date":"2025-06-30","year":2025,"variant":"weather_only","actual":52.0,"threshold":14.5,"outbreak":1,"p50":9.056,"p80":13.245,"p90":15.646},{"date":"2025-07-07","year":2025,"variant":"weather_only","actual":54.0,"threshold":16.5,"outbreak":1,"p50":8.681,"p80":15.863,"p90":17.778},{"date":"2025-07-14","year":2025,"variant":"weather_only","actual":58.0,"threshold":18.5,"outbreak":1,"p50":8.115,"p80":14.508,"p90":16.382},{"date":"2025-07-21","year":2025,"variant":"weather_only","actual":42.0,"threshold":20.0,"outbreak":1,"p50":8.904,"p80":12.727,"p90":14.009},{"date":"2025-07-28","year":2025,"variant":"weather_only","actual":38.0,"threshold":20.75,"outbreak":1,"p50":8.992,"p80":14.388,"p90":20.589},{"date":"2025-08-04","year":2025,"variant":"weather_only","actual":56.0,"threshold":20.75,"outbreak":1,"p50":7.805,"p80":23.743,"p90":23.743},{"date":"2025-08-11","year":2025,"variant":"weather_only","actual":46.0,"threshold":23.25,"outbreak":1,"p50":10.493,"p80":11.87,"p90":25.834},{"date":"2025-08-18","year":2025,"variant":"weather_only","actual":43.0,"threshold":27.0,"outbreak":1,"p50":14.055,"p80":26.566,"p90":26.566},{"date":"2025-08-25","year":2025,"variant":"weather_only","actual":43.0,"threshold":27.0,"outbreak":1,"p50":15.577,"p80":26.878,"p90":28.944},{"date":"2025-09-01","year":2025,"variant":"weather_only","actual":43.0,"threshold":32.5,"outbreak":1,"p50":24.323,"p80":24.323,"p90":24.329},{"date":"2025-09-08","year":2025,"variant":"weather_only","actual":40.0,"threshold":38.25,"outbreak":1,"p50":41.129,"p80":41.129,"p90":41.129},{"date":"2025-09-15","year":2025,"variant":"weather_only","actual":43.0,"threshold":42.0,"outbreak":1,"p50":33.692,"p80":47.341,"p90":59.094},{"date":"2025-09-22","year":2025,"variant":"weather_only","actual":32.0,"threshold":42.75,"outbreak":0,"p50":41.606,"p80":94.576,"p90":106.055},{"date":"2025-09-29","year":2025,"variant":"weather_only","actual":52.0,"threshold":44.25,"outbreak":1,"p50":68.902,"p80":81.011,"p90":97.343},{"date":"2025-10-06","year":2025,"variant":"weather_only","actual":69.0,"threshold":47.5,"outbreak":1,"p50":19.616,"p80":41.201,"p90":46.874},{"date":"2025-10-13","year":2025,"variant":"weather_only","actual":75.0,"threshold":48.0,"outbreak":1,"p50":27.371,"p80":64.729,"p90":78.012},{"date":"2025-10-20","year":2025,"variant":"weather_only","actual":55.0,"threshold":50.25,"outbreak":1,"p50":21.377,"p80":61.289,"p90":69.614},{"date":"2025-10-27","year":2025,"variant":"weather_only","actual":51.0,"threshold":51.75,"outbreak":0,"p50":28.329,"p80":63.89,"p90":63.89},{"date":"2025-11-03","year":2025,"variant":"weather_only","actual":52.0,"threshold":57.25,"outbreak":0,"p50":30.136,"p80":32.64,"p90":32.64},{"date":"2025-11-10","year":2025,"variant":"weather_only","actual":54.0,"threshold":64.25,"outbreak":0,"p50":28.379,"p80":41.945,"p90":64.742},{"date":"2025-11-17","year":2025,"variant":"weather_only","actual":70.0,"threshold":65.0,"outbreak":1,"p50":20.894,"p80":44.566,"p90":49.196},{"date":"2025-11-24","year":2025,"variant":"weather_only","actual":51.0,"threshold":61.25,"outbreak":0,"p50":18.994,"p80":46.602,"p90":46.602},{"date":"2025-12-01","year":2025,"variant":"weather_only","actual":48.0,"threshold":61.75,"outbreak":0,"p50":23.377,"p80":49.36,"p90":49.36},{"date":"2025-12-08","year":2025,"variant":"weather_only","actual":55.0,"threshold":60.0,"outbreak":0,"p50":20.703,"p80":47.421,"p90":52.239},{"date":"2025-12-15","year":2025,"variant":"weather_only","actual":43.0,"threshold":57.0,"outbreak":0,"p50":25.889,"p80":46.594,"p90":56.129},{"date":"2025-12-22","year":2025,"variant":"weather_only","actual":31.0,"threshold":47.0,"outbreak":0,"p50":24.576,"p80":27.57,"p90":48.168},{"date":"2025-12-29","year":2026,"variant":"weather_only","actual":29.0,"threshold":45.25,"outbreak":0,"p50":35.139,"p80":35.139,"p90":35.139},{"date":"2026-01-05","year":2026,"variant":"weather_only","actual":60.0,"threshold":46.75,"outbreak":1,"p50":42.337,"p80":54.144,"p90":54.144},{"date":"2026-01-12","year":2026,"variant":"weather_only","actual":57.0,"threshold":50.25,"outbreak":1,"p50":40.082,"p80":54.33,"p90":54.33},{"date":"2026-01-19","year":2026,"variant":"weather_only","actual":31.0,"threshold":50.0,"outbreak":0,"p50":37.029,"p80":49.531,"p90":49.531},{"date":"2026-01-26","year":2026,"variant":"weather_only","actual":46.0,"threshold":51.0,"outbreak":0,"p50":40.363,"p80":59.407,"p90":59.407},{"date":"2026-02-02","year":2026,"variant":"weather_only","actual":41.0,"threshold":50.0,"outbreak":0,"p50":22.271,"p80":65.405,"p90":84.15},{"date":"2026-02-09","year":2026,"variant":"weather_only","actual":26.0,"threshold":50.0,"outbreak":0,"p50":22.411,"p80":51.647,"p90":78.889},{"date":"2026-02-16","year":2026,"variant":"weather_only","actual":22.0,"threshold":50.0,"outbreak":0,"p50":17.007,"p80":41.222,"p90":42.376},{"date":"2026-02-23","year":2026,"variant":"weather_only","actual":24.0,"threshold":50.0,"outbreak":0,"p50":20.275,"p80":44.57,"p90":44.57},{"date":"2026-03-02","year":2026,"variant":"weather_only","actual":22.0,"threshold":48.0,"outbreak":0,"p50":44.63,"p80":60.72,"p90":60.72},{"date":"2026-03-09","year":2026,"variant":"weather_only","actual":30.0,"threshold":44.0,"outbreak":0,"p50":19.077,"p80":40.598,"p90":40.598},{"date":"2026-03-16","year":2026,"variant":"weather_only","actual":27.0,"threshold":44.0,"outbreak":0,"p50":14.484,"p80":28.693,"p90":40.195},{"date":"2026-03-23","year":2026,"variant":"weather_only","actual":28.0,"threshold":44.0,"outbreak":0,"p50":12.78,"p80":18.511,"p90":32.311},{"date":"2026-03-30","year":2026,"variant":"weather_only","actual":17.0,"threshold":44.0,"outbreak":0,"p50":9.789,"p80":22.276,"p90":55.651},{"date":"2026-04-06","year":2026,"variant":"weather_only","actual":21.0,"threshold":45.0,"outbreak":0,"p50":12.04,"p80":17.464,"p90":47.595},{"date":"2026-04-13","year":2026,"variant":"weather_only","actual":22.0,"threshold":45.5,"outbreak":0,"p50":10.456,"p80":15.172,"p90":33.795},{"date":"2026-04-20","year":2026,"variant":"weather_only","actual":16.0,"threshold":43.0,"outbreak":0,"p50":20.428,"p80":20.428,"p90":27.109},{"date":"2026-04-27","year":2026,"variant":"weather_only","actual":23.0,"threshold":43.0,"outbreak":0,"p50":23.703,"p80":36.343,"p90":43.862},{"date":"2026-05-04","year":2026,"variant":"weather_only","actual":19.0,"threshold":41.0,"outbreak":0,"p50":36.286,"p80":36.286,"p90":43.982},{"date":"2026-05-11","year":2026,"variant":"weather_only","actual":18.0,"threshold":41.0,"outbreak":0,"p50":33.122,"p80":45.137,"p90":47.959},{"date":"2026-05-18","year":2026,"variant":"weather_only","actual":11.0,"threshold":41.0,"outbreak":0,"p50":40.102,"p80":45.144,"p90":58.384},{"date":"2024-01-01","year":2024,"variant":"weather_plus_recent_cases","actual":52.0,"threshold":29.5,"outbreak":1,"p50":45.87,"p80":50.894,"p90":52.074},{"date":"2024-01-08","year":2024,"variant":"weather_plus_recent_cases","actual":45.0,"threshold":27.0,"outbreak":1,"p50":51.596,"p80":56.422,"p90":57.603},{"date":"2024-01-15","year":2024,"variant":"weather_plus_recent_cases","actual":58.0,"threshold":25.0,"outbreak":1,"p50":45.806,"p80":49.304,"p90":50.261},{"date":"2024-01-22","year":2024,"variant":"weather_plus_recent_cases","actual":63.0,"threshold":24.0,"outbreak":1,"p50":56.087,"p80":59.479,"p90":62.764},{"date":"2024-01-29","year":2024,"variant":"weather_plus_recent_cases","actual":67.0,"threshold":24.0,"outbreak":1,"p50":59.847,"p80":66.765,"p90":68.154},{"date":"2024-02-05","year":2024,"variant":"weather_plus_recent_cases","actual":55.0,"threshold":23.0,"outbreak":1,"p50":66.015,"p80":69.443,"p90":71.663},{"date":"2024-02-12","year":2024,"variant":"weather_plus_recent_cases","actual":47.0,"threshold":23.0,"outbreak":1,"p50":54.703,"p80":58.214,"p90":60.688},{"date":"2024-02-19","year":2024,"variant":"weather_plus_recent_cases","actual":53.0,"threshold":20.0,"outbreak":1,"p50":45.042,"p80":48.144,"p90":51.608},{"date":"2024-02-26","year":2024,"variant":"weather_plus_recent_cases","actual":69.0,"threshold":17.0,"outbreak":1,"p50":51.99,"p80":54.563,"p90":56.276},{"date":"2024-03-04","year":2024,"variant":"weather_plus_recent_cases","actual":62.0,"threshold":15.0,"outbreak":1,"p50":67.865,"p80":70.636,"p90":72.869},{"date":"2024-03-11","year":2024,"variant":"weather_plus_recent_cases","actual":53.0,"threshold":13.0,"outbreak":1,"p50":63.86,"p80":66.18,"p90":68.59},{"date":"2024-03-18","year":2024,"variant":"weather_plus_recent_cases","actual":43.0,"threshold":11.0,"outbreak":1,"p50":53.692,"p80":58.604,"p90":58.64},{"date":"2024-03-25","year":2024,"variant":"weather_plus_recent_cases","actual":65.0,"threshold":10.0,"outbreak":1,"p50":41.521,"p80":44.889,"p90":47.894},{"date":"2024-04-01","year":2024,"variant":"weather_plus_recent_cases","actual":78.0,"threshold":10.0,"outbreak":1,"p50":60.847,"p80":65.142,"p90":68.639},{"date":"2024-04-08","year":2024,"variant":"weather_plus_recent_cases","actual":66.0,"threshold":10.0,"outbreak":1,"p50":74.91,"p80":78.026,"p90":81.99},{"date":"2024-04-15","year":2024,"variant":"weather_plus_recent_cases","actual":65.0,"threshold":9.0,"outbreak":1,"p50":64.39,"p80":68.812,"p90":70.232},{"date":"2024-04-22","year":2024,"variant":"weather_plus_recent_cases","actual":58.0,"threshold":10.0,"outbreak":1,"p50":64.477,"p80":65.761,"p90":68.655},{"date":"2024-04-29","year":2024,"variant":"weather_plus_recent_cases","actual":74.0,"threshold":11.0,"outbreak":1,"p50":59.09,"p80":62.555,"p90":63.343},{"date":"2024-05-06","year":2024,"variant":"weather_plus_recent_cases","actual":68.0,"threshold":11.0,"outbreak":1,"p50":73.932,"p80":76.824,"p90":79.371},{"date":"2024-05-13","year":2024,"variant":"weather_plus_recent_cases","actual":83.0,"threshold":11.0,"outbreak":1,"p50":71.101,"p80":74.733,"p90":76.041},{"date":"2024-05-20","year":2024,"variant":"weather_plus_recent_cases","actual":106.0,"threshold":11.0,"outbreak":1,"p50":83.178,"p80":86.424,"p90":90.293},{"date":"2024-05-27","year":2024,"variant":"weather_plus_recent_cases","actual":124.0,"threshold":11.0,"outbreak":1,"p50":105.35,"p80":111.181,"p90":112.811},{"date":"2024-06-03","year":2024,"variant":"weather_plus_recent_cases","actual":95.0,"threshold":11.0,"outbreak":1,"p50":123.542,"p80":127.828,"p90":130.142},{"date":"2024-06-10","year":2024,"variant":"weather_plus_recent_cases","actual":87.0,"threshold":11.0,"outbreak":1,"p50":95.95,"p80":100.835,"p90":101.984},{"date":"2024-06-17","year":2024,"variant":"weather_plus_recent_cases","actual":117.0,"threshold":11.0,"outbreak":1,"p50":89.062,"p80":92.506,"p90":94.733},{"date":"2024-06-24","year":2024,"variant":"weather_plus_recent_cases","actual":119.0,"threshold":11.0,"outbreak":1,"p50":116.124,"p80":120.843,"p90":125.243},{"date":"2024-07-01","year":2024,"variant":"weather_plus_recent_cases","actual":144.0,"threshold":11.0,"outbreak":1,"p50":118.782,"p80":123.708,"p90":127.084},{"date":"2024-07-08","year":2024,"variant":"weather_plus_recent_cases","actual":127.0,"threshold":11.0,"outbreak":1,"p50":142.486,"p80":146.431,"p90":151.022},{"date":"2024-07-15","year":2024,"variant":"weather_plus_recent_cases","actual":165.0,"threshold":11.0,"outbreak":1,"p50":128.394,"p80":133.149,"p90":135.154},{"date":"2024-07-22","year":2024,"variant":"weather_plus_recent_cases","actual":153.0,"threshold":11.0,"outbreak":1,"p50":163.715,"p80":168.012,"p90":171.981},{"date":"2024-07-29","year":2024,"variant":"weather_plus_recent_cases","actual":147.0,"threshold":15.0,"outbreak":1,"p50":153.981,"p80":159.202,"p90":160.837},{"date":"2024-08-05","year":2024,"variant":"weather_plus_recent_cases","actual":129.0,"threshold":16.0,"outbreak":1,"p50":148.199,"p80":154.167,"p90":156.87},{"date":"2024-08-12","year":2024,"variant":"weather_plus_recent_cases","actual":157.0,"threshold":17.0,"outbreak":1,"p50":130.145,"p80":133.994,"p90":135.978},{"date":"2024-08-19","year":2024,"variant":"weather_plus_recent_cases","actual":163.0,"threshold":18.0,"outbreak":1,"p50":155.869,"p80":163.201,"p90":165.671},{"date":"2024-08-26","year":2024,"variant":"weather_plus_recent_cases","actual":141.0,"threshold":20.0,"outbreak":1,"p50":163.811,"p80":170.496,"p90":174.179},{"date":"2024-09-02","year":2024,"variant":"weather_plus_recent_cases","actual":147.0,"threshold":22.0,"outbreak":1,"p50":141.888,"p80":147.184,"p90":149.714},{"date":"2024-09-09","year":2024,"variant":"weather_plus_recent_cases","actual":177.0,"threshold":28.0,"outbreak":1,"p50":146.659,"p80":152.787,"p90":156.861},{"date":"2024-09-16","year":2024,"variant":"weather_plus_recent_cases","actual":178.0,"threshold":31.0,"outbreak":1,"p50":176.987,"p80":183.262,"p90":186.877},{"date":"2024-09-23","year":2024,"variant":"weather_plus_recent_cases","actual":204.0,"threshold":33.0,"outbreak":1,"p50":176.994,"p80":181.54,"p90":186.651},{"date":"2024-09-30","year":2024,"variant":"weather_plus_recent_cases","actual":214.0,"threshold":36.0,"outbreak":1,"p50":202.888,"p80":209.175,"p90":213.1},{"date":"2024-10-07","year":2024,"variant":"weather_plus_recent_cases","actual":191.0,"threshold":36.0,"outbreak":1,"p50":213.093,"p80":220.047,"p90":222.07},{"date":"2024-10-14","year":2024,"variant":"weather_plus_recent_cases","actual":187.0,"threshold":38.0,"outbreak":1,"p50":190.929,"p80":195.911,"p90":198.471},{"date":"2024-10-21","year":2024,"variant":"weather_plus_recent_cases","actual":170.0,"threshold":42.0,"outbreak":1,"p50":187.179,"p80":191.861,"p90":194.594},{"date":"2024-10-28","year":2024,"variant":"weather_plus_recent_cases","actual":172.0,"threshold":43.0,"outbreak":1,"p50":171.694,"p80":175.814,"p90":179.29},{"date":"2024-11-04","year":2024,"variant":"weather_plus_recent_cases","actual":141.0,"threshold":49.0,"outbreak":1,"p50":171.505,"p80":174.564,"p90":178.037},{"date":"2024-11-11","year":2024,"variant":"weather_plus_recent_cases","actual":156.0,"threshold":49.0,"outbreak":1,"p50":144.076,"p80":149.392,"p90":151.457},{"date":"2024-11-18","year":2024,"variant":"weather_plus_recent_cases","actual":126.0,"threshold":50.0,"outbreak":1,"p50":154.702,"p80":159.412,"p90":165.662},{"date":"2024-11-25","year":2024,"variant":"weather_plus_recent_cases","actual":161.0,"threshold":50.0,"outbreak":1,"p50":129.189,"p80":134.238,"p90":135.532},{"date":"2024-12-02","year":2024,"variant":"weather_plus_recent_cases","actual":170.0,"threshold":50.0,"outbreak":1,"p50":163.291,"p80":167.073,"p90":169.185},{"date":"2024-12-09","year":2024,"variant":"weather_plus_recent_cases","actual":152.0,"threshold":44.0,"outbreak":1,"p50":170.211,"p80":176.282,"p90":177.788},{"date":"2024-12-16","year":2024,"variant":"weather_plus_recent_cases","actual":156.0,"threshold":42.0,"outbreak":1,"p50":154.584,"p80":159.59,"p90":161.251},{"date":"2024-12-23","year":2024,"variant":"weather_plus_recent_cases","actual":128.0,"threshold":37.0,"outbreak":1,"p50":151.412,"p80":157.096,"p90":159.945},{"date":"2024-12-30","year":2025,"variant":"weather_plus_recent_cases","actual":125.0,"threshold":35.25,"outbreak":1,"p50":127.144,"p80":141.627,"p90":153.195},{"date":"2025-01-06","year":2025,"variant":"weather_plus_recent_cases","actual":120.0,"threshold":29.75,"outbreak":1,"p50":123.938,"p80":136.572,"p90":147.49},{"date":"2025-01-13","year":2025,"variant":"weather_plus_recent_cases","actual":131.0,"threshold":28.0,"outbreak":1,"p50":123.53,"p80":128.783,"p90":143.905},{"date":"2025-01-20","year":2025,"variant":"weather_plus_recent_cases","actual":133.0,"threshold":26.5,"outbreak":1,"p50":131.425,"p80":140.919,"p90":153.945},{"date":"2025-01-27","year":2025,"variant":"weather_plus_recent_cases","actual":129.0,"threshold":25.0,"outbreak":1,"p50":131.798,"p80":139.085,"p90":152.483},{"date":"2025-02-03","year":2025,"variant":"weather_plus_recent_cases","actual":104.0,"threshold":24.75,"outbreak":1,"p50":130.585,"p80":136.225,"p90":149.409},{"date":"2025-02-10","year":2025,"variant":"weather_plus_recent_cases","actual":92.0,"threshold":24.0,"outbreak":1,"p50":102.874,"p80":111.077,"p90":124.421},{"date":"2025-02-17","year":2025,"variant":"weather_plus_recent_cases","actual":92.0,"threshold":23.75,"outbreak":1,"p50":88.975,"p80":98.325,"p90":112.447},{"date":"2025-02-24","year":2025,"variant":"weather_plus_recent_cases","actual":89.0,"threshold":22.75,"outbreak":1,"p50":89.217,"p80":98.571,"p90":111.472},{"date":"2025-03-03","year":2025,"variant":"weather_plus_recent_cases","actual":76.0,"threshold":21.25,"outbreak":1,"p50":88.053,"p80":97.213,"p90":109.115},{"date":"2025-03-10","year":2025,"variant":"weather_plus_recent_cases","actual":68.0,"threshold":18.0,"outbreak":1,"p50":76.963,"p80":84.553,"p90":93.43},{"date":"2025-03-17","year":2025,"variant":"weather_plus_recent_cases","actual":72.0,"threshold":13.75,"outbreak":1,"p50":67.279,"p80":79.899,"p90":84.108},{"date":"2025-03-24","year":2025,"variant":"weather_plus_recent_cases","actual":45.0,"threshold":12.0,"outbreak":1,"p50":69.171,"p80":83.053,"p90":88.395},{"date":"2025-03-31","year":2025,"variant":"weather_plus_recent_cases","actual":57.0,"threshold":11.75,"outbreak":1,"p50":43.84,"p80":54.882,"p90":61.608},{"date":"2025-04-07","year":2025,"variant":"weather_plus_recent_cases","actual":47.0,"threshold":11.75,"outbreak":1,"p50":51.925,"p80":61.765,"p90":70.386},{"date":"2025-04-14","year":2025,"variant":"weather_plus_recent_cases","actual":48.0,"threshold":11.75,"outbreak":1,"p50":46.041,"p80":56.078,"p90":62.134},{"date":"2025-04-21","year":2025,"variant":"weather_plus_recent_cases","actual":45.0,"threshold":15.0,"outbreak":1,"p50":47.622,"p80":50.138,"p90":51.416},{"date":"2025-04-28","year":2025,"variant":"weather_plus_recent_cases","actual":46.0,"threshold":15.25,"outbreak":1,"p50":46.342,"p80":53.32,"p90":53.705},{"date":"2025-05-05","year":2025,"variant":"weather_plus_recent_cases","actual":41.0,"threshold":13.0,"outbreak":1,"p50":45.885,"p80":48.406,"p90":50.881},{"date":"2025-05-12","year":2025,"variant":"weather_plus_recent_cases","actual":50.0,"threshold":13.0,"outbreak":1,"p50":45.54,"p80":47.945,"p90":49.788},{"date":"2025-05-19","year":2025,"variant":"weather_plus_recent_cases","actual":41.0,"threshold":13.0,"outbreak":1,"p50":48.758,"p80":52.599,"p90":54.874},{"date":"2025-05-26","year":2025,"variant":"weather_plus_recent_cases","actual":44.0,"threshold":13.0,"outbreak":1,"p50":45.412,"p80":52.766,"p90":52.766},{"date":"2025-06-02","year":2025,"variant":"weather_plus_recent_cases","actual":44.0,"threshold":13.0,"outbreak":1,"p50":42.889,"p80":45.142,"p90":49.269},{"date":"2025-06-09","year":2025,"variant":"weather_plus_recent_cases","actual":70.0,"threshold":13.0,"outbreak":1,"p50":42.429,"p80":45.358,"p90":50.373},{"date":"2025-06-16","year":2025,"variant":"weather_plus_recent_cases","actual":63.0,"threshold":13.0,"outbreak":1,"p50":64.951,"p80":70.082,"p90":74.373},{"date":"2025-06-23","year":2025,"variant":"weather_plus_recent_cases","actual":46.0,"threshold":13.75,"outbreak":1,"p50":60.079,"p80":68.459,"p90":70.478},{"date":"2025-06-30","year":2025,"variant":"weather_plus_recent_cases","actual":52.0,"threshold":14.5,"outbreak":1,"p50":46.759,"p80":51.197,"p90":53.637},{"date":"2025-07-07","year":2025,"variant":"weather_plus_recent_cases","actual":54.0,"threshold":16.5,"outbreak":1,"p50":49.191,"p80":57.942,"p90":68.166},{"date":"2025-07-14","year":2025,"variant":"weather_plus_recent_cases","actual":58.0,"threshold":18.5,"outbreak":1,"p50":51.852,"p80":59.303,"p90":64.381},{"date":"2025-07-21","year":2025,"variant":"weather_plus_recent_cases","actual":42.0,"threshold":20.0,"outbreak":1,"p50":56.884,"p80":60.816,"p90":64.807},{"date":"2025-07-28","year":2025,"variant":"weather_plus_recent_cases","actual":38.0,"threshold":20.75,"outbreak":1,"p50":43.043,"p80":47.976,"p90":49.748},{"date":"2025-08-04","year":2025,"variant":"weather_plus_recent_cases","actual":56.0,"threshold":20.75,"outbreak":1,"p50":37.507,"p80":42.638,"p90":44.956},{"date":"2025-08-11","year":2025,"variant":"weather_plus_recent_cases","actual":46.0,"threshold":23.25,"outbreak":1,"p50":56.497,"p80":68.262,"p90":69.332},{"date":"2025-08-18","year":2025,"variant":"weather_plus_recent_cases","actual":43.0,"threshold":27.0,"outbreak":1,"p50":49.587,"p80":52.581,"p90":56.093},{"date":"2025-08-25","year":2025,"variant":"weather_plus_recent_cases","actual":43.0,"threshold":27.0,"outbreak":1,"p50":45.43,"p80":51.542,"p90":51.542},{"date":"2025-09-01","year":2025,"variant":"weather_plus_recent_cases","actual":43.0,"threshold":32.5,"outbreak":1,"p50":45.483,"p80":49.342,"p90":51.049},{"date":"2025-09-08","year":2025,"variant":"weather_plus_recent_cases","actual":40.0,"threshold":38.25,"outbreak":1,"p50":44.878,"p80":51.315,"p90":54.136},{"date":"2025-09-15","year":2025,"variant":"weather_plus_recent_cases","actual":43.0,"threshold":42.0,"outbreak":1,"p50":43.618,"p80":47.528,"p90":48.99},{"date":"2025-09-22","year":2025,"variant":"weather_plus_recent_cases","actual":32.0,"threshold":42.75,"outbreak":0,"p50":46.791,"p80":51.187,"p90":51.307},{"date":"2025-09-29","year":2025,"variant":"weather_plus_recent_cases","actual":52.0,"threshold":44.25,"outbreak":1,"p50":36.862,"p80":43.335,"p90":44.854},{"date":"2025-10-06","year":2025,"variant":"weather_plus_recent_cases","actual":69.0,"threshold":47.5,"outbreak":1,"p50":52.801,"p80":58.056,"p90":59.104},{"date":"2025-10-13","year":2025,"variant":"weather_plus_recent_cases","actual":75.0,"threshold":48.0,"outbreak":1,"p50":70.183,"p80":78.212,"p90":80.692},{"date":"2025-10-20","year":2025,"variant":"weather_plus_recent_cases","actual":55.0,"threshold":50.25,"outbreak":1,"p50":77.244,"p80":83.804,"p90":88.208},{"date":"2025-10-27","year":2025,"variant":"weather_plus_recent_cases","actual":51.0,"threshold":51.75,"outbreak":0,"p50":55.937,"p80":64.108,"p90":64.108},{"date":"2025-11-03","year":2025,"variant":"weather_plus_recent_cases","actual":52.0,"threshold":57.25,"outbreak":0,"p50":54.063,"p80":66.997,"p90":71.521},{"date":"2025-11-10","year":2025,"variant":"weather_plus_recent_cases","actual":54.0,"threshold":64.25,"outbreak":0,"p50":51.303,"p80":64.079,"p90":70.1},{"date":"2025-11-17","year":2025,"variant":"weather_plus_recent_cases","actual":70.0,"threshold":65.0,"outbreak":1,"p50":52.095,"p80":57.922,"p90":61.969},{"date":"2025-11-24","year":2025,"variant":"weather_plus_recent_cases","actual":51.0,"threshold":61.25,"outbreak":0,"p50":65.168,"p80":71.762,"p90":74.979},{"date":"2025-12-01","year":2025,"variant":"weather_plus_recent_cases","actual":48.0,"threshold":61.75,"outbreak":0,"p50":49.8,"p80":57.211,"p90":58.53},{"date":"2025-12-08","year":2025,"variant":"weather_plus_recent_cases","actual":55.0,"threshold":60.0,"outbreak":0,"p50":46.018,"p80":52.795,"p90":55.393},{"date":"2025-12-15","year":2025,"variant":"weather_plus_recent_cases","actual":43.0,"threshold":57.0,"outbreak":0,"p50":49.638,"p80":58.512,"p90":68.68},{"date":"2025-12-22","year":2025,"variant":"weather_plus_recent_cases","actual":31.0,"threshold":47.0,"outbreak":0,"p50":43.206,"p80":50.493,"p90":51.658},{"date":"2025-12-29","year":2026,"variant":"weather_plus_recent_cases","actual":29.0,"threshold":45.25,"outbreak":0,"p50":29.449,"p80":36.886,"p90":37.781},{"date":"2026-01-05","year":2026,"variant":"weather_plus_recent_cases","actual":60.0,"threshold":46.75,"outbreak":1,"p50":26.272,"p80":30.305,"p90":35.788},{"date":"2026-01-12","year":2026,"variant":"weather_plus_recent_cases","actual":57.0,"threshold":50.25,"outbreak":1,"p50":53.212,"p80":59.965,"p90":63.625},{"date":"2026-01-19","year":2026,"variant":"weather_plus_recent_cases","actual":31.0,"threshold":50.0,"outbreak":0,"p50":54.171,"p80":57.644,"p90":60.758},{"date":"2026-01-26","year":2026,"variant":"weather_plus_recent_cases","actual":46.0,"threshold":51.0,"outbreak":0,"p50":31.397,"p80":35.358,"p90":36.061},{"date":"2026-02-02","year":2026,"variant":"weather_plus_recent_cases","actual":41.0,"threshold":50.0,"outbreak":0,"p50":46.522,"p80":52.369,"p90":55.918},{"date":"2026-02-09","year":2026,"variant":"weather_plus_recent_cases","actual":26.0,"threshold":50.0,"outbreak":0,"p50":38.518,"p80":43.983,"p90":51.394},{"date":"2026-02-16","year":2026,"variant":"weather_plus_recent_cases","actual":22.0,"threshold":50.0,"outbreak":0,"p50":26.851,"p80":30.772,"p90":33.039},{"date":"2026-02-23","year":2026,"variant":"weather_plus_recent_cases","actual":24.0,"threshold":50.0,"outbreak":0,"p50":21.198,"p80":22.194,"p90":25.85},{"date":"2026-03-02","year":2026,"variant":"weather_plus_recent_cases","actual":22.0,"threshold":48.0,"outbreak":0,"p50":24.579,"p80":27.803,"p90":30.171},{"date":"2026-03-09","year":2026,"variant":"weather_plus_recent_cases","actual":30.0,"threshold":44.0,"outbreak":0,"p50":21.252,"p80":22.601,"p90":25.87},{"date":"2026-03-16","year":2026,"variant":"weather_plus_recent_cases","actual":27.0,"threshold":44.0,"outbreak":0,"p50":24.369,"p80":29.929,"p90":33.631},{"date":"2026-03-23","year":2026,"variant":"weather_plus_recent_cases","actual":28.0,"threshold":44.0,"outbreak":0,"p50":23.955,"p80":26.79,"p90":31.792},{"date":"2026-03-30","year":2026,"variant":"weather_plus_recent_cases","actual":17.0,"threshold":44.0,"outbreak":0,"p50":22.677,"p80":29.257,"p90":31.503},{"date":"2026-04-06","year":2026,"variant":"weather_plus_recent_cases","actual":21.0,"threshold":45.0,"outbreak":0,"p50":15.895,"p80":18.552,"p90":21.56},{"date":"2026-04-13","year":2026,"variant":"weather_plus_recent_cases","actual":22.0,"threshold":45.5,"outbreak":0,"p50":17.107,"p80":22.344,"p90":25.118},{"date":"2026-04-20","year":2026,"variant":"weather_plus_recent_cases","actual":16.0,"threshold":43.0,"outbreak":0,"p50":22.429,"p80":26.258,"p90":27.099},{"date":"2026-04-27","year":2026,"variant":"weather_plus_recent_cases","actual":23.0,"threshold":43.0,"outbreak":0,"p50":15.584,"p80":19.529,"p90":21.046},{"date":"2026-05-04","year":2026,"variant":"weather_plus_recent_cases","actual":19.0,"threshold":41.0,"outbreak":0,"p50":16.734,"p80":21.622,"p90":27.869},{"date":"2026-05-11","year":2026,"variant":"weather_plus_recent_cases","actual":18.0,"threshold":41.0,"outbreak":0,"p50":23.267,"p80":23.276,"p90":27.34},{"date":"2026-05-18","year":2026,"variant":"weather_plus_recent_cases","actual":11.0,"threshold":41.0,"outbreak":0,"p50":18.657,"p80":23.351,"p90":24.534}];
+    const LIVE = [{"as_of_date":"2026-07-15","week_start_date":"2026-07-13","lead_weeks":0,"model_variant":"weather_only","predicted_cases_p50":6.346737082689848,"predicted_cases_p80":12.023112188279924,"predicted_cases_p90":15.642162541325073,"case_forecast_reliability":"limited_no_exact_recent_cases","historical_outbreak_threshold_cases":40.0,"outbreak_probability":0.7723332728822064,"alert_gate":0.74,"outbreak_alert":true,"case_data_age_weeks":8.0},{"as_of_date":"2026-07-15","week_start_date":"2026-07-20","lead_weeks":1,"model_variant":"weather_only","predicted_cases_p50":8.115502867207484,"predicted_cases_p80":11.44240835519577,"predicted_cases_p90":21.83536175632739,"case_forecast_reliability":"limited_no_exact_recent_cases","historical_outbreak_threshold_cases":40.0,"outbreak_probability":0.7201268973480027,"alert_gate":0.74,"outbreak_alert":false,"case_data_age_weeks":9.0}];
+
+    const variants = {
+      weather_only: { label: "Weather only", short: "Weather only", color: "#d39b35" },
+      weather_plus_recent_cases: { label: "Weather + eight exact recent case weeks", short: "Weather + recent cases", color: "#2c8b86" }
+    };
+
+    const fmt = (number, digits = 1) => Number(number).toFixed(digits);
+    const percent = (number, digits = 1) => `${(Number(number) * 100).toFixed(digits)}%`;
+    const escapeHtml = (value) => String(value).replace(/[&<>'"]/g, character => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[character]));
+
+    document.getElementById("trainingRows").textContent = MODEL.training_rows;
+    document.getElementById("bestMae").textContent = fmt(MODEL.weather_plus_recent_cases_case_forecast_metrics.mae, 2);
+    document.getElementById("bestF1").textContent = fmt(MODEL.weather_plus_recent_cases_metrics.f1, 3);
+    document.getElementById("modelFooter").textContent = `${MODEL.model_version} · trained through ${MODEL.training_data_cutoff}`;
+
+    function renderMaeChart() {
+      const groups = [
+        ["weather_only", MODEL.weather_only_case_forecast_metrics],
+        ["weather_plus_recent_cases", MODEL.weather_plus_recent_cases_case_forecast_metrics]
+      ];
+      const max = 80;
+      document.getElementById("maeChart").innerHTML = groups.map(([key, metrics]) => `
+        <div class="mae-variant">
+          <div class="variant-name"><span>${variants[key].label}</span><span class="pill">${fmt(metrics.held_out_rows, 0)} weeks</span></div>
+          <div class="mae-bars">
+            ${[["Overall", metrics.mae, ""], ["Normal week", metrics.normal_week_mae, "normal"], ["Outbreak week", metrics.outbreak_week_mae, "outbreak"]].map(([label, value, css]) => `
+              <div class="mae-row"><span>${label}</span><div class="mae-track"><div class="mae-fill ${css}" style="width:${Math.min(100, value / max * 100)}%"></div></div><span class="mae-value">${fmt(value, 2)}</span></div>
+            `).join("")}
+          </div>
+        </div>`).join("");
+    }
+
+    function renderClassifierChart() {
+      const rows = [
+        ["Precision", "precision"], ["Recall", "recall"], ["F1", "f1"], ["PR-AUC", "pr_auc"]
+      ];
+      const weather = MODEL.weather_only_metrics;
+      const cases = MODEL.weather_plus_recent_cases_metrics;
+      document.getElementById("classifierChart").innerHTML = rows.map(([label, key]) => `
+        <div>
+          <div class="metric-row"><span class="metric-label">${label} · recent cases</span><div class="track"><div class="fill" style="width:${cases[key] * 100}%"></div></div><span class="metric-number">${percent(cases[key])}</span></div>
+          <div class="metric-row" style="margin-top:5px"><span class="metric-label">${label} · weather</span><div class="track"><div class="fill mustard" style="width:${weather[key] * 100}%"></div></div><span class="metric-number">${percent(weather[key])}</span></div>
+        </div>`).join("");
+    }
+
+    function renderOutbreakYears() {
+      const base = VALIDATION.filter(row => row.variant === "weather_only");
+      const years = [...new Set(base.map(row => row.year))];
+      document.getElementById("outbreakYearChart").innerHTML = years.map(year => {
+        const rows = base.filter(row => row.year === year);
+        const outbreaks = rows.reduce((sum, row) => sum + row.outbreak, 0);
+        return `<div class="year-row"><strong>${year}</strong><div class="year-track"><div class="year-outbreak" style="width:${outbreaks / rows.length * 100}%"></div></div><span class="year-count">${outbreaks} / ${rows.length}</span></div>`;
+      }).join("");
+    }
+
+    function coverageCard(label, actual, target, variant) {
+      return `<div class="coverage-card"><span class="pill">${variant}</span><strong style="margin-top:9px">${label}: ${percent(actual)}</strong><div class="coverage-scale"><div class="coverage-actual" style="width:${actual * 100}%"></div><span class="coverage-target" style="left:${target * 100}%"></span></div><p>Target ${percent(target, 0)} · gap ${percent(actual - target)}</p></div>`;
+    }
+
+    function renderCoverage() {
+      const weather = MODEL.weather_only_case_forecast_metrics;
+      const cases = MODEL.weather_plus_recent_cases_case_forecast_metrics;
+      document.getElementById("coverageChart").innerHTML = [
+        coverageCard("P80", cases.p80_coverage, .8, "Recent cases"),
+        coverageCard("P90", cases.p90_coverage, .9, "Recent cases"),
+        coverageCard("P80", weather.p80_coverage, .8, "Weather only"),
+        coverageCard("P90", weather.p90_coverage, .9, "Weather only")
+      ].join("");
+    }
+
+    function confusionCounts(metrics) {
+      const rows = VALIDATION.filter(row => row.variant === "weather_only");
+      const positives = rows.reduce((sum, row) => sum + row.outbreak, 0);
+      const negatives = rows.length - positives;
+      const tp = Math.round(metrics.recall * positives);
+      const fn = positives - tp;
+      const predictedPositive = Math.round(tp / metrics.precision);
+      const fp = predictedPositive - tp;
+      const tn = negatives - fp;
+      return { tp, fn, fp, tn };
+    }
+
+    function matrixCard(key, metrics) {
+      const counts = confusionCounts(metrics);
+      return `<article class="card"><div class="chart-title-row"><div><h3>${variants[key].short}</h3><p>Recall-policy confusion matrix · 125 weeks</p></div><span class="pill">gate ${fmt(key === "weather_only" ? MODEL.weather_only_alert_gate : MODEL.weather_plus_recent_cases_alert_gate, 2)}</span></div><div class="matrix"><div class="matrix-cell good"><strong>${counts.tp}</strong><span>Outbreaks caught · TP</span></div><div class="matrix-cell warn"><strong>${counts.fp}</strong><span>False alerts · FP</span></div><div class="matrix-cell warn"><strong>${counts.fn}</strong><span>Outbreaks missed · FN</span></div><div class="matrix-cell good"><strong>${counts.tn}</strong><span>Normal weeks cleared · TN</span></div></div></article>`;
+    }
+
+    function renderMatrices() {
+      document.getElementById("confusionMatrices").innerHTML = matrixCard("weather_only", MODEL.weather_only_metrics) + matrixCard("weather_plus_recent_cases", MODEL.weather_plus_recent_cases_metrics);
+    }
+
+    let activeVariant = "weather_plus_recent_cases";
+    let activeYear = "all";
+    let plottedRows = [];
+    let plottedPoints = [];
+    const canvas = document.getElementById("validationChart");
+    const tooltip = document.getElementById("chartTooltip");
+
+    function drawValidationChart() {
+      plottedRows = VALIDATION.filter(row => row.variant === activeVariant && (activeYear === "all" || String(row.year) === activeYear));
+      const wrapper = canvas.parentElement;
+      const width = Math.max(300, wrapper.clientWidth);
+      const height = window.innerWidth <= 680 ? 350 : 410;
+      const ratio = Math.max(1, window.devicePixelRatio || 1);
+      canvas.width = width * ratio;
+      canvas.height = height * ratio;
+      canvas.style.width = `${width}px`;
+      canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext("2d");
+      ctx.scale(ratio, ratio);
+      ctx.clearRect(0, 0, width, height);
+      const pad = { left: 52, right: 18, top: 22, bottom: 42 };
+      const plotWidth = width - pad.left - pad.right;
+      const plotHeight = height - pad.top - pad.bottom;
+      const maxValue = Math.ceil(Math.max(...plottedRows.flatMap(row => [row.actual, row.p90, row.threshold])) * 1.08 / 25) * 25;
+      const x = index => pad.left + (plottedRows.length === 1 ? 0 : index / (plottedRows.length - 1) * plotWidth);
+      const y = value => pad.top + plotHeight - value / maxValue * plotHeight;
+
+      ctx.font = "12px Inter, system-ui, sans-serif";
+      ctx.fillStyle = "#61727b";
+      ctx.strokeStyle = "#e4e0d7";
+      ctx.lineWidth = 1;
+      for (let tick = 0; tick <= 4; tick++) {
+        const value = maxValue * tick / 4;
+        const py = y(value);
+        ctx.beginPath(); ctx.moveTo(pad.left, py); ctx.lineTo(width - pad.right, py); ctx.stroke();
+        ctx.fillText(String(Math.round(value)), 8, py + 4);
+      }
+
+      const labelEvery = Math.max(1, Math.ceil(plottedRows.length / 7));
+      plottedRows.forEach((row, index) => {
+        if (index % labelEvery === 0 || index === plottedRows.length - 1) {
+          const label = row.date.slice(0, 7);
+          ctx.save(); ctx.translate(x(index), height - 14); ctx.rotate(-.35); ctx.fillText(label, -22, 0); ctx.restore();
+        }
+      });
+
+      ctx.beginPath();
+      plottedRows.forEach((row, index) => index === 0 ? ctx.moveTo(x(index), y(row.p90)) : ctx.lineTo(x(index), y(row.p90)));
+      [...plottedRows].reverse().forEach((row, reverseIndex) => {
+        const index = plottedRows.length - 1 - reverseIndex;
+        ctx.lineTo(x(index), y(row.p80));
+      });
+      ctx.closePath(); ctx.fillStyle = "rgba(44,139,134,.13)"; ctx.fill();
+
+      const drawLine = (field, color, lineWidth, dash = []) => {
+        ctx.beginPath();
+        ctx.strokeStyle = color; ctx.lineWidth = lineWidth; ctx.setLineDash(dash);
+        plottedRows.forEach((row, index) => index === 0 ? ctx.moveTo(x(index), y(row[field])) : ctx.lineTo(x(index), y(row[field])));
+        ctx.stroke(); ctx.setLineDash([]);
+      };
+      drawLine("threshold", "#d39b35", 2, [7, 5]);
+      drawLine("p50", "#2c8b86", 2.5);
+      drawLine("actual", "#152c3b", 3);
+
+      plottedPoints = plottedRows.map((row, index) => ({ row, x: x(index), y: y(row.actual) }));
+      plottedPoints.forEach(point => {
+        ctx.beginPath(); ctx.arc(point.x, point.y, point.row.outbreak ? 3.1 : 2.1, 0, Math.PI * 2);
+        ctx.fillStyle = point.row.outbreak ? "#e76f51" : "#152c3b"; ctx.fill();
+      });
+      document.getElementById("chartSummary").textContent = `${variants[activeVariant].label} · ${activeYear === "all" ? "2024–May 2026" : activeYear} · ${plottedRows.length} weeks`;
+    }
+
+    function showTooltip(event) {
+      if (!plottedPoints.length) return;
+      const rect = canvas.getBoundingClientRect();
+      const px = event.clientX - rect.left;
+      const nearest = plottedPoints.reduce((best, point) => Math.abs(point.x - px) < Math.abs(best.x - px) ? point : best, plottedPoints[0]);
+      const row = nearest.row;
+      tooltip.innerHTML = `<strong>${escapeHtml(row.date)}</strong>Actual ${fmt(row.actual, 0)} · P50 ${fmt(row.p50, 1)}<br>P80 ${fmt(row.p80, 1)} · P90 ${fmt(row.p90, 1)}<br>Threshold ${fmt(row.threshold, 1)} · ${row.outbreak ? "outbreak" : "normal"}`;
+      tooltip.style.display = "block";
+      tooltip.style.left = `${Math.min(rect.width - 190, Math.max(4, nearest.x - 80))}px`;
+      tooltip.style.top = `${Math.max(4, nearest.y - 94)}px`;
+    }
+
+    canvas.addEventListener("mousemove", showTooltip);
+    canvas.addEventListener("click", showTooltip);
+    canvas.addEventListener("mouseleave", () => tooltip.style.display = "none");
+    document.querySelectorAll("[data-variant]").forEach(button => button.addEventListener("click", () => {
+      activeVariant = button.dataset.variant;
+      document.querySelectorAll("[data-variant]").forEach(candidate => candidate.setAttribute("aria-pressed", String(candidate === button)));
+      tooltip.style.display = "none";
+      drawValidationChart();
+    }));
+    document.getElementById("yearSelect").addEventListener("change", event => { activeYear = event.target.value; tooltip.style.display = "none"; drawValidationChart(); });
+    let resizeTimer;
+    window.addEventListener("resize", () => { clearTimeout(resizeTimer); resizeTimer = setTimeout(drawValidationChart, 100); });
+
+    function renderLive() {
+      const container = document.getElementById("livePredictions");
+      if (!LIVE.length) {
+        container.innerHTML = "<p>No champion prediction rows have been committed yet.</p>";
+        return;
+      }
+      const max = Math.max(...LIVE.flatMap(row => [row.predicted_cases_p90, row.historical_outbreak_threshold_cases])) * 1.15;
+      container.innerHTML = LIVE.map(row => {
+        const alert = String(row.outbreak_alert).toLowerCase() === "true";
+        const point = (value, css) => `<span class="range-point ${css}" style="left:${Math.min(98, value / max * 100)}%"></span>`;
+        const labels = `<div class="range-labels"><span>P50 ${fmt(row.predicted_cases_p50,1)}</span><span>P80 ${fmt(row.predicted_cases_p80,1)}</span><span>P90 ${fmt(row.predicted_cases_p90,1)}</span><span>Threshold ${fmt(row.historical_outbreak_threshold_cases,1)}</span></div>`;
+        return `<div class="live-row"><div class="live-top"><div><div class="live-date">Week of ${escapeHtml(row.week_start_date)}</div><div style="color:var(--muted);font-size:.84rem">${Number(row.lead_weeks) === 0 ? "Current-week estimate" : `${row.lead_weeks}-week-ahead forecast`}</div></div><span class="live-status ${alert ? "" : "no-alert"}">${alert ? "Recall alert on" : "No recall alert"}</span></div><div class="range">${point(row.predicted_cases_p50,"p50")}${point(row.predicted_cases_p80,"p80")}${point(row.predicted_cases_p90,"p90")}${point(row.historical_outbreak_threshold_cases,"threshold")}</div>${labels}<div class="live-meta"><span class="pill">Probability ${percent(row.outbreak_probability)}</span><span class="pill">Gate ${percent(row.alert_gate,0)}</span><span class="pill">${escapeHtml(row.model_variant)}</span><span class="pill">${escapeHtml(row.case_forecast_reliability)}</span><span class="pill">Case data ${fmt(row.case_data_age_weeks,0)} weeks old</span></div></div>`;
+      }).join("");
+    }
+
+    renderMaeChart();
+    renderClassifierChart();
+    renderOutbreakYears();
+    renderCoverage();
+    renderMatrices();
+    renderLive();
+    drawValidationChart();
+  </script>
+</body>
+</html>
