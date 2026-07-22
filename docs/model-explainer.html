@@ -32,6 +32,9 @@
       <div class="hero-content py-10 text-center">
         <div class="max-w-4xl">
           <div class="badge badge-primary badge-outline mb-4">Plain-language model guide</div>
+          <div class="alert alert-success alert-soft mb-5 text-left">
+            <span><strong>Looking for the new API-only Puerto Rico model?</strong> Open the <a class="link font-bold" href="puerto-rico-api-model-explainer.html">operational model explainer with interactive results charts</a>.</span>
+          </div>
           <h1 class="text-4xl font-bold md:text-5xl">How the dengue forecast works</h1>
           <p class="mx-auto mt-5 max-w-3xl text-lg opacity-75">
             The model studies past dengue cases, weather, and seasonality. It produces one
@@ -397,8 +400,118 @@
       </article>
     </section>
 
+    <section class="card card-border mt-6 bg-base-100">
+      <div class="card-body">
+        <div class="badge badge-primary badge-soft">New operational layer</div>
+        <h2 class="card-title text-2xl">From the city experiment to Puerto Rico-wide forecasts and alerts</h2>
+        <p>
+          The MAE results above still describe the original San Juan and Iquitos
+          case-count experiment. The continuously updated system is a separate
+          Puerto Rico-wide model because island totals are a different prediction
+          target and should not be fed into the old city model. It now answers two
+          questions: <strong>how many cases are likely</strong> and
+          <strong>whether the week looks outbreak-like</strong>.
+        </p>
+
+        <div class="mt-4 grid gap-4 md:grid-cols-3">
+          <div class="stat rounded-box bg-base-200">
+            <div class="stat-title">Official history</div>
+            <div class="stat-value text-primary">385</div>
+            <div class="stat-desc">Complete weeks through May 18, 2026</div>
+          </div>
+          <div class="stat rounded-box bg-base-200">
+            <div class="stat-title">Weather-only recall</div>
+            <div class="stat-value text-warning">91.8%</div>
+            <div class="stat-desc">Time-held-out research result</div>
+          </div>
+          <div class="stat rounded-box bg-base-200">
+            <div class="stat-title">Weather-only precision</div>
+            <div class="stat-value text-warning">79.5%</div>
+            <div class="stat-desc">Time-held-out research result</div>
+          </div>
+        </div>
+
+        <ul class="steps steps-vertical mt-6 w-full lg:steps-horizontal">
+          <li class="step step-primary">Official PR cases</li>
+          <li class="step step-primary">Six island weather points</li>
+          <li class="step step-primary">Hold out later years</li>
+          <li class="step step-primary">Forecast P50 / P80 / P90</li>
+          <li class="step step-primary">Classify outbreak risk</li>
+          <li class="step step-primary">Monitor final outcomes</li>
+        </ul>
+
+        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+          <div class="alert alert-info alert-soft">
+            <span><strong>Actual outbreak week:</strong> official weekly PCR + IgM cases meet or exceed the historical 75th percentile for that part of the year. During testing, only earlier years define that line.</span>
+          </div>
+          <div class="alert alert-warning alert-soft">
+            <span><strong>Why weather-only may be used:</strong> the case-aware model requires all eight exact previous weeks. Delayed reports trigger an explicit fallback instead of guessed case values.</span>
+          </div>
+        </div>
+
+        <div class="mt-5 overflow-x-auto">
+          <table class="table table-zebra">
+            <thead>
+              <tr><th>Operational variant</th><th>Precision</th><th>Recall</th><th>F1</th><th>PR-AUC</th><th>Brier</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Weather only</strong></td><td>79.5%</td><td>91.8%</td><td>0.852</td><td>0.761</td><td>0.172</td></tr>
+              <tr><td><strong>Weather + recent cases</strong></td><td>85.4%</td><td>90.7%</td><td>0.880</td><td>0.847</td><td>0.159</td></tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div class="mt-6 rounded-box bg-base-200 p-5">
+          <h3 class="text-xl font-bold">Weekly case-count architecture</h3>
+          <p class="mt-2">
+            Three regressors produce a median estimate (<strong>P50</strong>) and
+            two cautious upper estimates (<strong>P80</strong> and
+            <strong>P90</strong>). P50 is scored with MAE. When exact recent case
+            reports exist, the model predicts the <em>change from last week</em>
+            and adds that change to the last known count. This is easier than
+            relearning the epidemic's current level from scratch.
+          </p>
+          <div class="mt-4 grid gap-3 md:grid-cols-3">
+            <div class="rounded-box bg-base-100 p-4"><strong>P50</strong><br><span class="opacity-70">Middle estimate used for MAE</span></div>
+            <div class="rounded-box bg-base-100 p-4"><strong>P80</strong><br><span class="opacity-70">Higher planning estimate</span></div>
+            <div class="rounded-box bg-base-100 p-4"><strong>P90</strong><br><span class="opacity-70">More cautious upper estimate</span></div>
+          </div>
+        </div>
+
+        <div class="mt-5 overflow-x-auto">
+          <table class="table table-zebra">
+            <thead>
+              <tr><th>Case-count variant</th><th>Overall MAE</th><th>Ordinary-week MAE</th><th>Outbreak-week MAE</th><th>Persistence reference*</th></tr>
+            </thead>
+            <tbody>
+              <tr><td><strong>Weather only</strong></td><td>59.81</td><td>14.24</td><td>72.96</td><td>10.90</td></tr>
+              <tr><td><strong>Weather + exact recent cases</strong> <span class="badge badge-success badge-soft">Best</span></td><td><strong>10.69</strong></td><td><strong>6.96</strong></td><td><strong>11.77</strong></td><td>10.90</td></tr>
+            </tbody>
+          </table>
+          <p class="mt-2 text-sm opacity-70">*Persistence repeats last week's count, so it cannot be used when the official case feed is delayed.</p>
+        </div>
+
+        <div class="mt-5 grid gap-4 lg:grid-cols-2">
+          <div class="alert alert-success alert-soft">
+            <span><strong>What worked:</strong> with exact recent reports, the model's 10.69 MAE slightly beats the 10.90 persistence baseline of simply repeating last week's count.</span>
+          </div>
+          <div class="alert alert-error alert-soft">
+            <span><strong>Important limitation:</strong> without recent reports, weather alone has 59.81 MAE. That fallback is labeled <code>limited_no_exact_recent_cases</code> and its case number should be treated cautiously.</span>
+          </div>
+        </div>
+
+        <div class="alert alert-warning alert-soft mt-5">
+          <span><strong>The upper ranges are not fully calibrated yet:</strong> P80 contained 68.8% of held-out outcomes and P90 contained 76.0%, rather than 80% and 90%. They are useful research signals, not guaranteed bounds.</span>
+        </div>
+
+        <div class="alert alert-success alert-soft mt-5">
+          <span><strong>Guarded automation:</strong> GitHub Actions checks weekly, but model retraining waits for 13 new finalized weeks. A candidate is promoted only if precision, recall, PR-AUC, probability accuracy, overall case MAE, and outbreak-week MAE stay within the approved limits.</span>
+        </div>
+      </div>
+    </section>
+
     <footer class="mt-8 text-center text-sm opacity-60">
-      <p>Based on the executed notebook’s four expanding-year validation folds per city.</p>
+      <p>Historical MAE results use expanding-year folds; Puerto Rico-wide classifier and case-count results use 125 later, time-held-out weeks.</p>
       <p class="mt-1">Design source: DaisyUI/Tailwind fallback because the project is a Jupyter notebook with no application design system.</p>
     </footer>
   </main>
