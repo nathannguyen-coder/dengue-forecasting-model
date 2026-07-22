@@ -377,7 +377,9 @@
       <div class="brand"><span class="brand-mark">PR</span><span>Dengue Signal Lab</span></div>
       <div class="nav-links">
         <a href="#architecture">Architecture</a>
+        <a href="#models">Three models</a>
         <a href="#results">Results</a>
+        <a href="#availability-audit">Input-time audit</a>
         <a href="#validation">Validation</a>
         <a href="#files">Relevant files</a>
       </div>
@@ -421,14 +423,14 @@
         <article class="card source-card">
           <span class="source-index">02</span>
           <h3>Open-Meteo</h3>
-          <p>Temperature, rainfall, rainy hours, dew point, shallow soil moisture, humidity, and evapotranspiration are sampled across six island locations.</p>
+          <p>Temperature, rainfall, rainy hours, dew point, shallow soil moisture, humidity, and evapotranspiration are sampled across six island locations. Daily rain also becomes weekly heavy-rain frequency and longest-dry-spell features.</p>
           <a href="https://open-meteo.com/">Weather API documentation ↗</a>
         </article>
         <article class="card source-card">
           <span class="source-index">03</span>
           <h3>Time-safe weekly features</h3>
-          <p>Weather uses independent lags and rolling summaries. Case and hospitalization features are anchored to an exact prior week or the latest delayed report.</p>
-          <span class="pill">No future validation values are used</span>
+          <p>Weather uses independent lags and rolling summaries. Heavy-rain frequency and longest dry spell feed the MAE-focused case models only; held-out tests showed they improved case error but weakened the alert classifier. Case and hospitalization features are anchored to an exact prior week or the latest delayed report.</p>
+          <span class="pill">Case lags and labels are time-separated</span>
         </article>
       </div>
     </section>
@@ -455,9 +457,9 @@
           <path class="line" d="M195 127 C195 175 405 154 468 201"/>
           <path class="line" d="M885 127 C885 175 675 154 612 201"/>
           <rect class="box" x="390" y="202" width="300" height="98" rx="18"/>
-          <text class="title" x="540" y="237" text-anchor="middle">Leakage-safe features</text>
+          <text class="title" x="540" y="237" text-anchor="middle">Time-ordered features</text>
           <text class="small" x="540" y="262" text-anchor="middle">Weather lags remain separate from case lags</text>
-          <text class="small" x="540" y="282" text-anchor="middle">Expanding-year validation</text>
+          <text class="small" x="540" y="282" text-anchor="middle">Expanding years + issue-time weather audit</text>
 
           <path class="line" d="M540 300 L540 343"/>
           <rect class="box model" x="380" y="345" width="320" height="78" rx="18"/>
@@ -497,6 +499,36 @@
       </div>
     </section>
 
+    <section class="section" id="models">
+      <div class="section-head">
+        <div><div class="section-kicker">Data availability</div><h2>The three models, with examples</h2></div>
+        <p>The router uses the strongest case history that genuinely exists: exact recent cases first, then delayed cases, then weather only.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card objective">
+          <div class="objective-number">01</div>
+          <h3>Weather only</h3>
+          <p><b>Definition:</b> Uses weather patterns and seasonality without any usable case history.</p>
+          <p><b>Example:</b> To predict July 13 when no continuous case reports are available, the model relies on temperature, rain, humidity, soil moisture, and related weather lags.</p>
+          <span class="pill">Always available · least accurate</span>
+        </article>
+        <article class="card objective">
+          <div class="objective-number">02</div>
+          <h3>Weather + delayed cases</h3>
+          <p><b>Definition:</b> Uses weather plus the newest case report available, even when that report is several weeks old. The model is told the report's age.</p>
+          <p><b>Example:</b> To predict July 13 when the newest report is May 18, it uses the May 18 count, the eight weeks leading to it, hospitalizations, current weather, and an eight-week report age. In the committed example, P50/P80/P90 are 11/33/51 cases.</p>
+          <span class="pill">Realistic during reporting delays</span>
+        </article>
+        <article class="card objective">
+          <div class="objective-number">03</div>
+          <h3>Weather + exact recent cases</h3>
+          <p><b>Definition:</b> Uses weather plus all eight case-report weeks immediately before the prediction week.</p>
+          <p><b>Example:</b> To predict July 13, reports must be available for every week through July 6 and back through May 18. Those exact recent trends give the model its strongest case-count signal.</p>
+          <span class="pill">Most accurate · requires current reports</span>
+        </article>
+      </div>
+    </section>
+
     <section class="section" id="results">
       <div class="section-head">
         <div><div class="section-kicker">Held-out results</div><h2>Delayed cases bridge the live data gap</h2></div>
@@ -514,6 +546,37 @@
           <p class="chart-caption">Exact recent cases produce the best F1. The delayed classifier trades some recall for better precision than weather only; weather only catches every held-out outbreak but raises the most alerts.</p>
         </article>
       </div>
+    </section>
+
+    <section class="section" id="availability-audit">
+      <div class="section-head">
+        <div><div class="section-kicker">Priority 1 validation</div><h2>Score only what was knowable at forecast time</h2></div>
+        <p>The model now keeps three result types separate. This prevents a convenient historical test from being presented as real deployment performance.</p>
+      </div>
+      <div class="grid-3">
+        <article class="card objective">
+          <div class="objective-number">01</div>
+          <h3>Historical proxy</h3>
+          <p>The headline charts below use expanding-year folds, but target-week weather comes from the finalized historical record. These results remain useful for model comparison, not as the final deployment claim.</p>
+          <span class="pill">Available for all held-out weeks</span>
+        </article>
+        <article class="card objective">
+          <div class="objective-number">02</div>
+          <h3>Archived-weather audit</h3>
+          <p>For covered weeks, target-week weather is rebuilt from an ECMWF forecast run issued before that Monday. Earlier weather lags remain observed history. This is a stricter sensitivity test, but ECMWF is not identical to the live Open-Meteo “best match” feed.</p>
+          <span class="pill" id="auditCoverage">Loading audit coverage…</span>
+        </article>
+        <article class="card objective">
+          <div class="objective-number">03</div>
+          <h3>Prospective deployment score</h3>
+          <p>Each weekly run now saves an immutable case snapshot and the exact processed feature row. After that week’s cases stabilize, monitoring scores that frozen prediction. This becomes the strongest real-world result over time.</p>
+          <span class="pill">Accumulates after outcomes mature</span>
+        </article>
+      </div>
+      <article class="card chart-card" style="margin-top:18px">
+        <div class="chart-title-row"><div><h3>Historical proxy vs. archived issue-time weather</h3><p id="auditSummary">Loading the latest audit…</p></div><span class="pill">Separate weather-provider sensitivity test</span></div>
+        <div class="file-table-wrap" id="auditMetrics"></div>
+      </article>
     </section>
 
     <section class="section" id="validation">
@@ -572,7 +635,7 @@
       </div>
       <div class="grid-3">
         <article class="warning limitation"><h3>Delayed P50 is conservative</h3><p>At an eight-week reporting delay, learned P50 corrections did not beat carrying the latest report forward. The delayed route therefore uses that report as P50, while weather and history still shape the classifier and upper range.</p></article>
-        <article class="warning limitation"><h3>Upper quantiles need calibration</h3><p>P80 and P90 do not yet contain 80% and 90% of held-out outcomes. Treat them as scenario estimates, not statistical guarantees.</p></article>
+        <article class="warning limitation"><h3>Historical weather was optimistic</h3><p>The main historical charts use finalized target-week weather. Use the archived-weather audit as the stricter sensitivity check and prospective monitoring as the eventual deployment score.</p></article>
         <article class="warning limitation"><h3>The label is statistical</h3><p>An outbreak means cases meet or exceed the historical 75th percentile for that seasonal neighborhood using earlier years only. It is not a clinical definition.</p></article>
       </div>
     </section>
@@ -588,12 +651,14 @@
           <tbody>
             <tr><td><a class="file-link" href="../src/continuous_pipeline.py">src/continuous_pipeline.py</a></td><td>API ingestion, weekly prediction, monthly retraining, and monitoring commands</td><td><code>ingest_sources</code>, <code>train_and_guard</code>, <code>predict_and_monitor</code></td></tr>
             <tr><td><a class="file-link" href="../src/official_case_data.py">src/official_case_data.py</a></td><td>Official health API download, PCR + IgM + hospitalization normalization, complete-week rules, revision audit</td><td><code>fetch_puerto_rico_snapshot</code>, <code>merge_case_snapshot</code></td></tr>
-            <tr><td><a class="file-link" href="../src/near_realtime_outbreak_detection.py">src/near_realtime_outbreak_detection.py</a></td><td>Weather fields, independent lags, case features, calibrated classifier, recall gate</td><td><code>weather_feature_columns</code>, <code>choose_recall_gate</code>, <code>fit_time_aware_detector</code></td></tr>
+            <tr><td><a class="file-link" href="../src/near_realtime_outbreak_detection.py">src/near_realtime_outbreak_detection.py</a></td><td>Weather fields, objective-specific feature lists, independent lags, calibrated classifier, recall gate</td><td><code>weather_feature_columns</code>, <code>case_forecast_weather_feature_columns</code>, <code>choose_recall_gate</code></td></tr>
             <tr><td><a class="file-link" href="../src/puerto_rico_operational.py">src/puerto_rico_operational.py</a></td><td>Puerto Rico aggregation, P50/P80/P90 models, validation, live routing, promotion guardrails</td><td><code>fit_time_aware_case_forecaster</code>, <code>score_champion</code>, <code>evaluate_promotion</code></td></tr>
             <tr><td><a class="file-link" href="../config/operations.json">config/operations.json</a></td><td>Six weather locations, 80% recall target, reporting delay, MAE tolerances</td><td>Operational policy values</td></tr>
             <tr><td><a class="file-link" href="../models/operational/pr/champion.json">models/operational/pr/champion.json</a></td><td>Current model version, cutoff, gates, and held-out metrics displayed here</td><td>Champion metadata</td></tr>
             <tr><td><a class="file-link" href="../models/operational/pr/validation_predictions.csv">models/operational/pr/validation_predictions.csv</a></td><td>All 375 time-held-out case forecasts behind the interactive graph</td><td>125 rows per variant</td></tr>
             <tr><td><a class="file-link" href="../data/operational/predictions.csv">data/operational/predictions.csv</a></td><td>Versioned live P50/P80/P90 estimates, reliability, probabilities, alerts, and later outcomes</td><td>Operational prediction log</td></tr>
+            <tr><td><a class="file-link" href="../data/operational/vintages/">data/operational/vintages/</a></td><td>Immutable case snapshots and exact processed feature rows preserved at each live run</td><td>Prospective input evidence</td></tr>
+            <tr><td><a class="file-link" href="../reports/operational/pr_information_available_validation_latest.json">reports/operational/pr_information_available_validation_latest.json</a></td><td>Latest archived issue-time weather audit, kept separate from champion promotion metrics</td><td>Stricter historical sensitivity result</td></tr>
             <tr><td><a class="file-link" href="../.github/workflows/weekly-operational-update.yml">.github/workflows/weekly-operational-update.yml</a></td><td>Scheduled API refresh, prediction, monitoring, tests, and bot commit</td><td>Weekly automation</td></tr>
             <tr><td><a class="file-link" href="../.github/workflows/monthly-guarded-retraining.yml">.github/workflows/monthly-guarded-retraining.yml</a></td><td>Scheduled candidate training and guarded promotion</td><td>Monthly automation</td></tr>
             <tr><td><a class="file-link" href="../src/generate_api_model_explainer.py">src/generate_api_model_explainer.py</a></td><td>Regenerates this page from the current champion and validation artifacts</td><td><code>build_explainer</code></td></tr>
@@ -611,6 +676,7 @@
     const MODEL = __MODEL_METADATA__;
     const VALIDATION = __VALIDATION_ROWS__;
     const LIVE = __LIVE_PREDICTIONS__;
+    const INFORMATION_AUDIT = __INFORMATION_AVAILABLE_AUDIT__;
 
     const variants = {
       weather_only: { label: "Weather only", short: "Weather only", color: "#d39b35" },
@@ -662,6 +728,32 @@
           <div class="metric-row" style="margin-top:5px"><span class="metric-label">${label} · delayed</span><div class="track"><div class="fill" style="width:${delayed[key] * 100}%;background:#e76f51"></div></div><span class="metric-number">${percent(delayed[key])}</span></div>
           <div class="metric-row" style="margin-top:5px"><span class="metric-label">${label} · weather</span><div class="track"><div class="fill mustard" style="width:${weather[key] * 100}%"></div></div><span class="metric-number">${percent(weather[key])}</span></div>
         </div>`).join("");
+    }
+
+    function renderInformationAudit() {
+      const audit = INFORMATION_AUDIT.information_available_validation || INFORMATION_AUDIT;
+      const coverage = document.getElementById("auditCoverage");
+      const summary = document.getElementById("auditSummary");
+      const container = document.getElementById("auditMetrics");
+      if (!audit || audit.status !== "complete") {
+        coverage.textContent = "Audit has not completed yet";
+        summary.textContent = "Run python src/continuous_pipeline.py audit to generate this stricter comparison.";
+        container.innerHTML = "<p style=\"padding:16px;color:var(--muted)\">No completed archived-weather audit is committed yet.</p>";
+        return;
+      }
+      coverage.textContent = `${audit.covered_weeks} weeks · ${audit.coverage_start} to ${audit.coverage_end}`;
+      const proxyRows = MODEL.weather_only_case_forecast_metrics.held_out_rows;
+      summary.textContent = `ECMWF ${audit.issue_run_hour_utc}:00 UTC run issued ${audit.issue_days_before_target_week} day before each target week; ${audit.covered_weeks} weeks covered. The proxy has ${fmt(proxyRows,0)} weeks, so this is not a perfectly paired comparison.`;
+      const rows = [
+        ["weather_only", MODEL.weather_only_case_forecast_metrics, MODEL.weather_only_metrics],
+        ["weather_plus_delayed_cases", MODEL.weather_plus_delayed_cases_case_forecast_metrics, MODEL.weather_plus_delayed_cases_metrics],
+        ["weather_plus_recent_cases", MODEL.weather_plus_recent_cases_case_forecast_metrics, MODEL.weather_plus_recent_cases_metrics]
+      ];
+      container.innerHTML = `<table><thead><tr><th>Variant</th><th>Proxy MAE (${fmt(proxyRows,0)} weeks)</th><th>Archived MAE (${audit.covered_weeks} weeks)</th><th>Proxy recall (${fmt(proxyRows,0)})</th><th>Archived recall (${audit.covered_weeks})</th></tr></thead><tbody>${rows.map(([key, proxyCase, proxyAlert]) => {
+        const archivedCase = audit.case_forecast_metrics[key];
+        const archivedAlert = audit.classifier_metrics[key];
+        return `<tr><td>${variants[key].label}</td><td>${fmt(proxyCase.mae,2)}</td><td>${fmt(archivedCase.mae,2)}</td><td>${percent(proxyAlert.recall)}</td><td>${percent(archivedAlert.recall)}</td></tr>`;
+      }).join("")}</tbody></table>`;
     }
 
     function renderOutbreakYears() {
@@ -829,6 +921,7 @@
 
     renderMaeChart();
     renderClassifierChart();
+    renderInformationAudit();
     renderOutbreakYears();
     renderCoverage();
     renderMatrices();

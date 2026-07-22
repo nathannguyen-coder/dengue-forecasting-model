@@ -42,25 +42,35 @@ P50 is the median prediction and is the point forecast scored with MAE.
 
 | Case forecast available at prediction time | Overall MAE | Normal-week MAE | Outbreak-week MAE | Persistence reference* |
 | --- | ---: | ---: | ---: | ---: |
-| Weather only | 57.73 | 18.53 | 69.04 | Not available live |
+| Weather only | 56.94 | 16.66 | 68.57 | Not available live |
 | Weather + delayed case history (8-week validation delay) | 23.99 | 12.96 | 27.18 | 23.99 |
-| Weather + eight exact recent case weeks | **10.79** | **6.81** | **11.94** | 10.90 |
+| Weather + eight exact recent case weeks | **10.69** | **6.61** | **11.86** | 10.90 |
 
 The recent-case model predicts a time-calibrated change from last week's count.
 The delayed model is trained across simulated 4–12 week reporting delays and
 validated at eight weeks. Its learned P50 corrections did not beat carrying the
 latest delayed report forward, so the guarded policy uses that report as P50;
 the classifier and P80/P90 range still use weather, case trends, report age, and
-hospitalizations. This is much more useful than the weather-only 57.73 MAE, but
+hospitalizations. This is much more useful than the weather-only 56.94 MAE, but
 it remains weaker than having exact recent reports.
 
 \*Persistence repeats the latest report available to that variant: t-1 for the
 exact model and t-8 for the delayed validation scenario.
 
-These are held-out historical results from only 125 validation rows. They are
-useful for comparing model versions, but they are not a clinical validation or
-an official outbreak declaration. Live performance will accumulate in
-`data/operational/monitoring/latest_metrics.json` as target weeks become final.
+These are held-out historical results from only 125 validation rows. The folds
+are time-ordered, but their target-week weather comes from the finalized
+historical record, so they are explicitly treated as **historical proxy**
+results. They are useful for comparing model versions, but they are not a
+clinical validation or an official outbreak declaration.
+
+The stricter `audit` command replaces target-week validation weather with
+archived ECMWF forecasts issued before each covered week. That result is kept
+separate because ECMWF is a sensitivity test, not the exact live Open-Meteo
+“best match” provider. Archive metrics also use only fully covered weeks, while
+the headline proxy uses the full held-out sample, so their difference is not a
+paired estimate of weather-provider impact. The strongest deployment score will accumulate
+prospectively in `data/operational/monitoring/latest_metrics.json`, using only
+predictions whose exact inputs were frozen before the outcome was known.
 
 ## Project structure
 
@@ -73,6 +83,7 @@ dengue-forecasting-model/
 ├── data/operational/
 │   ├── cases/
 │   ├── monitoring/
+│   ├── vintages/
 │   └── predictions.csv
 ├── models/operational/pr/
 │   ├── champion.joblib
@@ -232,10 +243,12 @@ target population.
   incomplete rather than silently becoming zero cases.
 - Weather comes from [Open-Meteo](https://open-meteo.com/) at San Juan, Arecibo,
   Mayagüez, Ponce, Caguas, and Fajardo. Inputs include temperature, total rain,
-  rainy hours, wet-day count, maximum daily rain, humidity, dew point, shallow
-  soil moisture, and evapotranspiration. The code spatially averages most fields
-  and preserves island sampled temperature extremes. Every point must be
-  complete for a daily island row to be used.
+  rainy hours, wet-day count, heavy-rain-day count, maximum daily rain, longest
+  dry spell, humidity, dew point, shallow soil moisture, and
+  evapotranspiration. Heavy-rain days use at least 10 mm of rain; dry days use
+  less than 0.1 mm. The code spatially averages most fields and preserves island
+  sampled temperature extremes. Every point must be complete for a daily island
+  row to be used.
 - The Peru open-data catalog is checked for the legacy Iquitos experiment. Its
   large official CSV currently requires a manual download, which can be
   normalized with `import-peru`; it does not affect the Puerto Rico model.
@@ -258,6 +271,12 @@ The pipeline trains two model families for each data-availability scenario:
 - Three quantile regressors estimate P50, P80, and P90 weekly cases. P50 is the
   main MAE forecast; P80 and P90 show progressively more cautious upper values.
 
+The feature lists are intentionally separate. Time-held-out ablations found
+that heavy-rain frequency and the longest dry spell improved case-count MAE,
+but weakened weather-only PR-AUC when added to the alert classifiers. Those two
+variables therefore feed only the MAE-focused P50/P80/P90 regressors; the
+recall-focused classifiers keep their previously validated weather inputs.
+
 There are three variants of both model families:
 
 1. `weather_only`, which is always usable.
@@ -271,8 +290,8 @@ There are three variants of both model families:
 Case-aware regressors predict a change from the latest usable report. A nested
 time split shrinks uncertain changes, and P50 falls back to persistence when
 held-out corrections are worse. Time-calibrated upper cushions preserve useful
-P80/P90 ranges. On held-out data, delayed P80/P90 covered 76.0%/81.6% and exact
-recent P80/P90 covered 76.8%/83.2%; these remain research ranges rather than
+P80/P90 ranges. On held-out data, delayed P80/P90 covered 76.0%/80.8% and exact
+recent P80/P90 covered 76.8%/84.0%; these remain research ranges rather than
 guaranteed statistical intervals.
 
 The latest four weeks are considered provisional and cannot become retraining
@@ -290,6 +309,29 @@ The candidate replaces the champion only if every guardrail passes:
 This is scheduled retraining, not an uncontrolled model that continuously
 changes itself after every prediction.
 
+### Information-available validation
+
+Every official-data refresh writes a content-addressed, immutable normalized
+case snapshot. Every live forecast also writes the exact processed feature row
+used by the champion. Repeated identical inputs reuse the same identifier;
+revised inputs create a new one. These files live under
+`data/operational/vintages/` and deliberately exclude temporary signed download
+URLs or credentials.
+
+Validation results are labeled in three groups:
+
+1. **Historical proxy:** expanding-year validation with finalized historical
+   target-week weather. This remains the promotion baseline until the newer
+   evidence is sufficiently mature and comparable.
+2. **Archived-weather audit:** target-week weather rebuilt from an ECMWF model
+   run issued one day before the week. Available from March 2024 onward and
+   saved to
+   `reports/operational/pr_information_available_validation_latest.json`.
+3. **Prospective deployment score:** only live predictions with persisted
+   issue-time inputs, evaluated after official outcomes pass the four-week
+   stabilization window. This is the most realistic score, but it starts small
+   and grows one week at a time.
+
 ### Run the operational flow locally
 
 ```bash
@@ -305,6 +347,9 @@ python src/continuous_pipeline.py monthly
 # Recalculate monitoring metrics without downloading weather
 python src/continuous_pipeline.py monitor
 
+# Run the stricter archived issue-time weather validation without promotion
+python src/continuous_pipeline.py audit
+
 # Optional legacy Iquitos official-data import
 python src/continuous_pipeline.py import-peru --csv /path/to/peru_dengue.csv
 ```
@@ -314,7 +359,9 @@ Useful reproducibility options are `--as-of YYYY-MM-DD` and `--refresh`.
 ### GitHub Actions and bot commits
 
 `weekly-operational-update.yml` runs every Wednesday and
-`monthly-guarded-retraining.yml` runs on the first day of each month. Each job:
+`monthly-guarded-retraining.yml` runs on the first day of each month. The
+monthly workflow also refreshes the archived issue-time weather audit before
+guarded retraining. Each job:
 
 1. installs the pinned minimum dependencies;
 2. runs all offline tests;
@@ -335,14 +382,18 @@ python -m unittest discover -s tests -v
 
 ## Model explainer
 
+- Open [the focused Puerto Rico API model explainer](docs/puerto-rico-api-model-focused.html)
+  for a concise walkthrough of the operational model, its three data-availability
+  routes, MAE versus recall, the archived issue-time audit, current results,
+  prediction-versus-actual chart, and code map.
 - Open [the Puerto Rico API model explainer](docs/puerto-rico-api-model-explainer.html)
   for the current operational architecture, prediction-versus-actual graph,
   MAE and alert charts, live example, limitations, and links to relevant files.
 - Open [the historical city-model explainer](docs/model-explainer.html) for the
   earlier San Juan/Iquitos experiment.
 
-The API explainer is self-contained and is regenerated from the committed
-champion and validation artifacts with:
+Both API explainers are self-contained and are regenerated from the committed
+champion, validation, audit, and live-prediction artifacts with:
 
 ```bash
 python src/generate_api_model_explainer.py

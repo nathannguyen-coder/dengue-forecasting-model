@@ -4,6 +4,14 @@
   "minimum_new_finalized_weeks": 13,
   "target_recall": 0.8,
   "prediction_weeks_ahead": 1,
+  "information_available_validation": {
+    "enabled": true,
+    "archived_weather_available_from": "2024-03-18",
+    "archived_weather_model": "ecmwf_ifs",
+    "issue_days_before_target_week": 1,
+    "issue_run_hour_utc": 0,
+    "forecast_hours": 240
+  },
   "delayed_case_model": {
     "minimum_report_age_weeks": 4,
     "maximum_report_age_weeks": 12,

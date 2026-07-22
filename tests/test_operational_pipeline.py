@@ -17,18 +17,27 @@ PROJECT_ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(PROJECT_ROOT / "src"))
 
 from official_case_data import (  # noqa: E402
+    PuertoRicoSnapshot,
     _decode_payload,
     merge_case_snapshot,
     normalize_puerto_rico_daily_cases,
+    save_case_vintage,
 )
 from continuous_pipeline import champion_metadata_is_compatible  # noqa: E402
 from puerto_rico_operational import (  # noqa: E402
+    CASE_FORECAST_SCHEMA_VERSION,
+    MODEL_WEATHER_COLUMNS,
+    MODEL_SCHEMA_VERSION,
     CaseForecastBundle,
     _case_forecast_metrics,
     add_delayed_health_features,
+    build_issue_time_weather_feature_overrides,
     evaluate_promotion,
     finalized_cases,
     live_delayed_health_features,
+    parse_issue_time_hourly_weather,
+    reconcile_predictions,
+    save_model_input_vintage,
     spatially_aggregate_daily_weather,
 )
 
@@ -184,19 +193,59 @@ class OfficialCaseDataTests(unittest.TestCase):
         self.assertEqual(int(changes.loc[0, "new_hospitalized_cases"]), 4)
         self.assertEqual(changes.loc[0, "change_type"], "revision")
 
+    def test_case_vintage_is_immutable_and_deduplicates_identical_api_files(self) -> None:
+        dates = pd.date_range("2026-01-05", periods=7, freq="D")
+        records = [
+            {
+                "diagnosticDate": day.date().isoformat(),
+                "totalCasesPcrCount": 1,
+                "totalCasesIgMCount": 1,
+                "totalHospitalizedCount": 0,
+            }
+            for day in dates
+        ]
+        weekly = normalize_puerto_rico_daily_cases(
+            records,
+            "file-1",
+            "2026-02-01T00:00:00Z",
+            "2026-02-02T00:00:00Z",
+        )
+        snapshot = PuertoRicoSnapshot(
+            weekly_cases=weekly,
+            source_file_id="file-1",
+            publication_date="2026-02-01T00:00:00Z",
+            retrieved_at_utc="2026-02-02T00:00:00Z",
+        )
+        with tempfile.TemporaryDirectory() as directory:
+            first_id, first_path, first_created = save_case_vintage(
+                snapshot, Path(directory)
+            )
+            second_id, second_path, second_created = save_case_vintage(
+                snapshot, Path(directory)
+            )
+
+            self.assertTrue(first_created)
+            self.assertFalse(second_created)
+            self.assertEqual(first_id, second_id)
+            self.assertEqual(first_path, second_path)
+            self.assertEqual(len(list(Path(directory).glob("*.csv"))), 1)
+
 
 class PuertoRicoOperationalTests(unittest.TestCase):
     """Protect geographic coverage, label delay, and promotion policy."""
 
     def test_champion_compatibility_requires_both_schema_versions(self) -> None:
         current = {
-            "model_schema_version": 4,
-            "case_forecast_schema_version": 5,
+            "model_schema_version": MODEL_SCHEMA_VERSION,
+            "case_forecast_schema_version": CASE_FORECAST_SCHEMA_VERSION,
         }
         self.assertTrue(champion_metadata_is_compatible(current))
         self.assertFalse(
             champion_metadata_is_compatible(
-                {**current, "case_forecast_schema_version": 4}
+                {
+                    **current,
+                    "case_forecast_schema_version": CASE_FORECAST_SCHEMA_VERSION - 1,
+                }
             )
         )
 
@@ -243,6 +292,87 @@ class PuertoRicoOperationalTests(unittest.TestCase):
         self.assertIsNone(
             live_delayed_health_features(missing_week, target, 4, 12)
         )
+
+    def test_archived_hourly_forecast_is_aggregated_to_target_week_days(self) -> None:
+        times = pd.date_range("2024-07-01", periods=7 * 24, freq="h")
+        payload = {
+            "hourly": {
+                "time": times.strftime("%Y-%m-%dT%H:%M").tolist(),
+                "temperature_2m": [24.0] * len(times),
+                "precipitation": [0.2] * len(times),
+                "rain": [0.2] * len(times),
+                "relative_humidity_2m": [80.0] * len(times),
+                "dew_point_2m": [20.0] * len(times),
+                "soil_moisture_0_to_7cm": [0.3] * len(times),
+                "et0_fao_evapotranspiration": [0.1] * len(times),
+            }
+        }
+
+        daily = parse_issue_time_hourly_weather(
+            payload, pd.Timestamp("2024-07-01"), "archived-test"
+        )
+
+        self.assertEqual(len(daily), 7)
+        self.assertAlmostEqual(daily.loc[0, "precipitation_sum"], 4.8)
+        self.assertEqual(daily.loc[0, "precipitation_hours"], 24.0)
+        self.assertEqual(daily.loc[0, "weather_source"], "archived-test")
+
+    def test_issue_time_override_replaces_target_weather_but_keeps_past_lags(self) -> None:
+        starts = pd.date_range("2024-04-01", periods=12, freq="7D")
+        observed = pd.DataFrame({"week_start_date": starts})
+        for index, column in enumerate(MODEL_WEATHER_COLUMNS):
+            observed[column] = np.arange(12, dtype=float) + index
+        target = starts[-1]
+        issued = observed[observed["week_start_date"] == target].copy()
+        issued["temperature_2m_mean"] = 100.0
+        issued["forecast_issue_run_utc"] = "2024-06-09T00:00"
+
+        overrides = build_issue_time_weather_feature_overrides(observed, issued)
+
+        self.assertEqual(len(overrides), 1)
+        self.assertEqual(overrides.loc[0, "temperature_2m_mean_lag_0"], 100.0)
+        self.assertEqual(
+            overrides.loc[0, "temperature_2m_mean_lag_2"],
+            observed.loc[9, "temperature_2m_mean"],
+        )
+
+    def test_model_input_vintage_is_content_addressed(self) -> None:
+        row = pd.Series({"feature_a": 1.5, "feature_b": 2.0})
+        metadata = {
+            "generated_at_utc": "2026-07-21T12:00:00Z",
+            "as_of_date": "2026-07-21",
+            "week_start_date": "2026-07-20",
+            "model_variant": "weather_plus_delayed_cases",
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            first_id, first_path = save_model_input_vintage(
+                row, ["feature_a", "feature_b"], metadata, Path(directory)
+            )
+            second_id, second_path = save_model_input_vintage(
+                row, ["feature_b", "feature_a"], metadata, Path(directory)
+            )
+
+            self.assertEqual(first_id, second_id)
+            self.assertEqual(first_path, second_path)
+            self.assertEqual(len(list(Path(directory).glob("*.json"))), 1)
+
+    def test_monitoring_discloses_empty_prospective_score_from_day_one(self) -> None:
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            metrics = reconcile_predictions(
+                root / "missing_predictions.csv",
+                pd.DataFrame(),
+                date(2026, 7, 21),
+                stabilization_weeks=4,
+                metrics_path=root / "metrics.json",
+            )
+
+            prospective = metrics["prospective_information_available"]
+            self.assertEqual(prospective["evaluated_rows"], 0)
+            self.assertEqual(
+                prospective["evaluation_basis"],
+                "prospective_persisted_issue_time_inputs",
+            )
 
     def test_case_forecast_bundle_enforces_nonnegative_ordered_quantiles(self) -> None:
         class ConstantModel:

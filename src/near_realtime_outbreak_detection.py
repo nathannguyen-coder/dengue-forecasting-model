@@ -93,11 +93,12 @@ from dengue_forecast_model import (
 
 OPEN_METEO_ARCHIVE_URL = "https://archive-api.open-meteo.com/v1/archive"
 OPEN_METEO_FORECAST_URL = "https://api.open-meteo.com/v1/forecast"
+OPEN_METEO_SINGLE_RUN_URL = "https://single-runs-api.open-meteo.com/v1/forecast"
 
 # Increment this value whenever feature construction, outbreak labeling, model
 # settings, or calibration logic changes.  It prevents an older fitted model
 # from being loaded after the code's meaning has changed.
-MODEL_SCHEMA_VERSION = 2
+MODEL_SCHEMA_VERSION = 3
 
 # These variables exist with the same names and units in Open-Meteo's archive
 # and forecast endpoints.  The underlying archive and operational forecast
@@ -120,15 +121,31 @@ DAILY_WEATHER_COLUMNS = [
     "et0_fao_evapotranspiration",
 ]
 
-# Two weekly variables are calculated from the seven daily rain values.  They
-# distinguish a short cloudburst from repeated wet days even when both weeks
-# have a similar rainfall total.  ``rain_sum`` itself is not modeled because
-# Puerto Rico snowfall is effectively zero, making it nearly identical to the
-# already modeled ``precipitation_sum``.
-DERIVED_WEEKLY_WEATHER_COLUMNS = ["wet_day_count", "max_daily_rainfall"]
-MODEL_WEATHER_COLUMNS = [
+# Four weekly variables are calculated from the seven daily rain values. They
+# distinguish one cloudburst, several moderate storms, and an uninterrupted
+# dry spell even when weeks have similar total rainfall. ``rain_sum`` itself is
+# not modeled because Puerto Rico snowfall is effectively zero, making it
+# nearly identical to the already modeled ``precipitation_sum``.
+DERIVED_WEEKLY_WEATHER_COLUMNS = [
+    "wet_day_count",
+    "heavy_rain_day_count",
+    "max_daily_rainfall",
+    "longest_dry_spell_days",
+]
+OUTBREAK_MODEL_WEATHER_COLUMNS = [
     column for column in DAILY_WEATHER_COLUMNS if column != "rain_sum"
-] + DERIVED_WEEKLY_WEATHER_COLUMNS
+] + ["wet_day_count", "max_daily_rainfall"]
+
+# Time-held-out ablations showed that heavy-rain frequency and uninterrupted
+# dry spells improved case-count MAE, but adding them to the alert classifiers
+# reduced weather-only PR-AUC. Generate the union once, then give each model
+# family only its validated subset. This is the same principle used to keep the
+# MAE-focused forecast separate from the recall-focused alert policy.
+CASE_FORECAST_MODEL_WEATHER_COLUMNS = OUTBREAK_MODEL_WEATHER_COLUMNS + [
+    "heavy_rain_day_count",
+    "longest_dry_spell_days",
+]
+MODEL_WEATHER_COLUMNS = CASE_FORECAST_MODEL_WEATHER_COLUMNS
 
 # A weekly average is appropriate for mean temperature and humidity.  Weekly
 # maximum/minimum preserve extremes, while rainfall and evapotranspiration are
@@ -192,7 +209,7 @@ CITY_CONFIGS = {
 class CachedJsonResponse:
     """API payload plus information needed to disclose cache freshness."""
 
-    payload: dict[str, Any]
+    payload: Any
     cache_state: str
     fetched_at_utc: str
 
@@ -205,7 +222,7 @@ class TrainedOutbreakDetector:
     calibrator: LogisticRegression | None
     feature_columns: list[str]
     alert_gate: float
-    validation_metrics: dict[str, float]
+    validation_metrics: dict[str, Any]
 
     def predict_probability(self, feature_row: pd.Series | dict[str, Any]) -> float:
         """Return a calibrated outbreak probability for one weekly row."""
@@ -299,7 +316,7 @@ def fetch_json_with_cache(
 
         # Open-Meteo may return structured JSON errors.  Treat them as failures
         # instead of allowing a later feature-building error to hide the cause.
-        if payload.get("error"):
+        if isinstance(payload, dict) and payload.get("error"):
             raise RuntimeError(payload.get("reason", "Open-Meteo returned an error"))
 
         cache_path.write_text(json.dumps(payload), encoding="utf-8")
@@ -355,6 +372,20 @@ def combine_daily_weather(archive: pd.DataFrame, forecast: pd.DataFrame) -> pd.D
     # the frequently refreshed endpoint authoritative for its recent overlap.
     combined = combined.drop_duplicates(subset=["date"], keep="last")
     return combined.sort_values("date").reset_index(drop=True)
+
+
+def _longest_true_run(values: pd.Series) -> int:
+    """Return the longest uninterrupted run of true values in one week."""
+
+    longest = 0
+    current = 0
+    for value in values.astype(bool):
+        if value:
+            current += 1
+            longest = max(longest, current)
+        else:
+            current = 0
+    return longest
 
 
 def aggregate_daily_to_weeks(
@@ -418,10 +449,17 @@ def aggregate_daily_to_weeks(
                     raise ValueError(f"Unknown weekly aggregation: {aggregation}")
 
             # A wet day uses a small 0.1 mm threshold so floating-point traces
-            # are not counted as biologically meaningful rain.  The maximum is
-            # calculated from the island-aggregated daily rain values.
+            # are not counted as biologically meaningful rain. A heavy-rain day
+            # uses 10 mm, a common descriptive threshold rather than a learned
+            # cutoff; the tree model still decides whether that count matters.
+            # The longest dry spell preserves the sequence of daily values that
+            # would otherwise disappear when the week is reduced to totals.
             record["wet_day_count"] = float((week["rain_sum"] >= 0.1).sum())
+            record["heavy_rain_day_count"] = float((week["rain_sum"] >= 10.0).sum())
             record["max_daily_rainfall"] = float(week["rain_sum"].max())
+            record["longest_dry_spell_days"] = float(
+                _longest_true_run(week["rain_sum"] < 0.1)
+            )
 
         records.append(record)
 
@@ -429,10 +467,22 @@ def aggregate_daily_to_weeks(
 
 
 def weather_feature_columns() -> list[str]:
-    """Return the exact weather/calendar feature schema used by both phases."""
+    """Return the validated weather schema used by outbreak classifiers."""
+
+    return _weather_feature_columns_for(OUTBREAK_MODEL_WEATHER_COLUMNS)
+
+
+def case_forecast_weather_feature_columns() -> list[str]:
+    """Return weather features selected for MAE-focused case forecasting."""
+
+    return _weather_feature_columns_for(CASE_FORECAST_MODEL_WEATHER_COLUMNS)
+
+
+def _weather_feature_columns_for(model_columns: list[str]) -> list[str]:
+    """Expand raw weekly fields into the common calendar/lag feature names."""
 
     columns = ["week_sin_1", "week_cos_1", "week_sin_2", "week_cos_2"]
-    for weather_column in MODEL_WEATHER_COLUMNS:
+    for weather_column in model_columns:
         columns.extend(
             [f"{weather_column}_lag_{lag}" for lag in WEATHER_LAGS]
         )
@@ -450,26 +500,49 @@ def add_weather_features(weekly_weather: pd.DataFrame) -> pd.DataFrame:
     if "weekofyear" not in frame:
         frame["weekofyear"] = frame["week_start_date"].dt.isocalendar().week.astype(int)
 
+    # Accumulate the generated series and concatenate once. Repeatedly inserting
+    # more than 100 lag/rolling columns fragments a pandas DataFrame and slows
+    # retraining; building a separate feature block keeps the same values and
+    # column names without that memory-layout penalty.
+    generated: dict[str, pd.Series] = {}
     for harmonic in (1, 2):
-        frame[f"week_sin_{harmonic}"] = np.sin(
+        generated[f"week_sin_{harmonic}"] = np.sin(
             2 * np.pi * harmonic * frame["weekofyear"] / 52.0
         )
-        frame[f"week_cos_{harmonic}"] = np.cos(
+        generated[f"week_cos_{harmonic}"] = np.cos(
             2 * np.pi * harmonic * frame["weekofyear"] / 52.0
         )
 
     for column in MODEL_WEATHER_COLUMNS:
         for lag in WEATHER_LAGS:
-            frame[f"{column}_lag_{lag}"] = frame[column].shift(lag)
+            generated[f"{column}_lag_{lag}"] = frame[column].shift(lag)
 
-        if WEEKLY_AGGREGATIONS.get(column) == "sum" or column == "wet_day_count":
-            frame[f"{column}_rolling_4"] = frame[column].rolling(4, min_periods=4).sum()
-            frame[f"{column}_rolling_8"] = frame[column].rolling(8, min_periods=8).sum()
+        if WEEKLY_AGGREGATIONS.get(column) == "sum" or column in {
+            "wet_day_count",
+            "heavy_rain_day_count",
+        }:
+            generated[f"{column}_rolling_4"] = frame[column].rolling(
+                4, min_periods=4
+            ).sum()
+            generated[f"{column}_rolling_8"] = frame[column].rolling(
+                8, min_periods=8
+            ).sum()
+        elif column == "longest_dry_spell_days":
+            generated[f"{column}_rolling_4"] = frame[column].rolling(
+                4, min_periods=4
+            ).max()
+            generated[f"{column}_rolling_8"] = frame[column].rolling(
+                8, min_periods=8
+            ).max()
         else:
-            frame[f"{column}_rolling_4"] = frame[column].rolling(4, min_periods=4).mean()
-            frame[f"{column}_rolling_8"] = frame[column].rolling(8, min_periods=8).mean()
+            generated[f"{column}_rolling_4"] = frame[column].rolling(
+                4, min_periods=4
+            ).mean()
+            generated[f"{column}_rolling_8"] = frame[column].rolling(
+                8, min_periods=8
+            ).mean()
 
-    return frame
+    return pd.concat([frame, pd.DataFrame(generated, index=frame.index)], axis=1)
 
 
 def add_historical_case_features(cases: pd.DataFrame) -> pd.DataFrame:
@@ -662,12 +735,61 @@ def choose_recall_gate(
     return float(chosen["gate"])
 
 
+def apply_validation_feature_overrides(
+    validation: pd.DataFrame,
+    overrides: pd.DataFrame | None,
+    feature_columns: list[str],
+) -> pd.DataFrame:
+    """Replace held-out features with values available at forecast issue time.
+
+    The override table is intentionally keyed only by ``week_start_date``.  A
+    delayed-case validation frame may contain several simulated report ages for
+    one target week, so the merge is many-to-one.  Weeks without a complete
+    archived input vintage are excluded instead of silently falling back to
+    finalized target-week weather.
+    """
+
+    if overrides is None:
+        return validation.copy()
+    override_columns = [
+        column for column in feature_columns if column in overrides.columns
+    ]
+    if not override_columns:
+        raise ValueError("Validation overrides do not contain any model features")
+    available = overrides[["week_start_date"] + override_columns].copy()
+    if available.duplicated("week_start_date").any():
+        raise ValueError("Validation overrides contain duplicate target weeks")
+    renamed = {
+        column: f"{column}__issue_time" for column in override_columns
+    }
+    merged = validation.merge(
+        available.rename(columns=renamed),
+        on="week_start_date",
+        how="left",
+        validate="many_to_one",
+    )
+    issued_columns = list(renamed.values())
+    merged = merged.dropna(subset=issued_columns).copy()
+    # Replace the feature block in one concatenation. Assigning more than 100
+    # weather columns one by one fragments pandas' internal storage and makes
+    # the repeated time folds substantially slower.
+    issue_time_features = merged[issued_columns].rename(
+        columns={issued: column for column, issued in renamed.items()}
+    )
+    retained = merged.drop(columns=override_columns + issued_columns)
+    return pd.concat(
+        [retained.reset_index(drop=True), issue_time_features.reset_index(drop=True)],
+        axis=1,
+    )
+
+
 def fit_time_aware_detector(
     training_frame: pd.DataFrame,
     feature_columns: list[str],
     target_recall: float,
     n_validation_years: int = 4,
     validation_filter: tuple[str, float] | None = None,
+    validation_feature_overrides: pd.DataFrame | None = None,
 ) -> TrainedOutbreakDetector:
     """Fit, calibrate, and gate a classifier using expanding years.
 
@@ -692,6 +814,11 @@ def fit_time_aware_detector(
         if validation_filter is not None:
             column, value = validation_filter
             validation = validation[validation[column] == value]
+        validation = apply_validation_feature_overrides(
+            validation,
+            validation_feature_overrides,
+            feature_columns,
+        )
         y_train = train["outbreak_label"].astype(int)
         if len(train) < 100 or validation.empty or y_train.nunique() < 2:
             continue
@@ -733,6 +860,11 @@ def fit_time_aware_detector(
 
     metrics = {
         "held_out_rows": float(len(held_out_labels)),
+        "validation_input_basis": (
+            "archived_issue_time_weather"
+            if validation_feature_overrides is not None
+            else "finalized_historical_weather_proxy"
+        ),
         "precision": float(precision_score(held_out_labels, alerts, zero_division=0)),
         "recall": float(recall_score(held_out_labels, alerts, zero_division=0)),
         "f1": float(f1_score(held_out_labels, alerts, zero_division=0)),

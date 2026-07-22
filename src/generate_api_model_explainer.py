@@ -20,11 +20,24 @@ TEMPLATE_PATH = (
     PROJECT_ROOT / "docs" / "assets" / "puerto-rico-api-model-explainer.template.html"
 )
 OUTPUT_PATH = PROJECT_ROOT / "docs" / "puerto-rico-api-model-explainer.html"
+FOCUSED_TEMPLATE_PATH = (
+    PROJECT_ROOT
+    / "docs"
+    / "assets"
+    / "puerto-rico-api-model-focused.template.html"
+)
+FOCUSED_OUTPUT_PATH = PROJECT_ROOT / "docs" / "puerto-rico-api-model-focused.html"
 CHAMPION_PATH = PROJECT_ROOT / "models" / "operational" / "pr" / "champion.json"
 VALIDATION_PATH = (
     PROJECT_ROOT / "models" / "operational" / "pr" / "validation_predictions.csv"
 )
 PREDICTIONS_PATH = PROJECT_ROOT / "data" / "operational" / "predictions.csv"
+INFORMATION_AUDIT_PATH = (
+    PROJECT_ROOT
+    / "reports"
+    / "operational"
+    / "pr_information_available_validation_latest.json"
+)
 
 
 def _safe_script_json(value: Any) -> str:
@@ -95,6 +108,18 @@ def build_explainer(output_path: Path = OUTPUT_PATH) -> Path:
     metadata = json.loads(CHAMPION_PATH.read_text(encoding="utf-8"))
     validation = pd.read_csv(VALIDATION_PATH)
     predictions = pd.read_csv(PREDICTIONS_PATH)
+    if INFORMATION_AUDIT_PATH.exists():
+        information_audit = json.loads(
+            INFORMATION_AUDIT_PATH.read_text(encoding="utf-8")
+        )
+    else:
+        information_audit = {
+            "status": "not_run",
+            "information_available_validation": metadata.get(
+                "information_available_validation",
+                {"status": "not_run"},
+            ),
+        }
 
     variants = set(validation["forecast_variant"])
     expected = {
@@ -117,18 +142,57 @@ def build_explainer(output_path: Path = OUTPUT_PATH) -> Path:
         "__LIVE_PREDICTIONS__": _safe_script_json(
             _latest_live_predictions(predictions, metadata["model_version"])
         ),
+        "__INFORMATION_AVAILABLE_AUDIT__": _safe_script_json(information_audit),
     }
     page = TEMPLATE_PATH.read_text(encoding="utf-8")
     for token, value in replacements.items():
         if token not in page:
             raise ValueError(f"Template token is missing: {token}")
         page = page.replace(token, value)
-    if "__MODEL_" in page or "__VALIDATION_" in page or "__LIVE_" in page:
+    if (
+        "__MODEL_" in page
+        or "__VALIDATION_" in page
+        or "__LIVE_" in page
+        or "__INFORMATION_" in page
+    ):
         raise ValueError("One or more explainer tokens were not replaced")
 
     output_path.write_text(page, encoding="utf-8")
     return output_path
 
 
+def build_focused_explainer(
+    output_path: Path = FOCUSED_OUTPUT_PATH,
+) -> Path:
+    """Build the shorter explainer dedicated to the operational API model."""
+
+    metadata = json.loads(CHAMPION_PATH.read_text(encoding="utf-8"))
+    validation = pd.read_csv(VALIDATION_PATH)
+    predictions = pd.read_csv(PREDICTIONS_PATH)
+    information_audit = (
+        json.loads(INFORMATION_AUDIT_PATH.read_text(encoding="utf-8"))
+        if INFORMATION_AUDIT_PATH.exists()
+        else {"information_available_validation": {"status": "not_run"}}
+    )
+    replacements = {
+        "__MODEL_METADATA__": _safe_script_json(metadata),
+        "__VALIDATION_ROWS__": _safe_script_json(_validation_records(validation)),
+        "__LIVE_PREDICTIONS__": _safe_script_json(
+            _latest_live_predictions(predictions, metadata["model_version"])
+        ),
+        "__INFORMATION_AVAILABLE_AUDIT__": _safe_script_json(information_audit),
+    }
+    page = FOCUSED_TEMPLATE_PATH.read_text(encoding="utf-8")
+    for token, value in replacements.items():
+        if token not in page:
+            raise ValueError(f"Focused template token is missing: {token}")
+        page = page.replace(token, value)
+    if any(token in page for token in replacements):
+        raise ValueError("One or more focused-explainer tokens were not replaced")
+    output_path.write_text(page, encoding="utf-8")
+    return output_path
+
+
 if __name__ == "__main__":
     print(build_explainer())
+    print(build_focused_explainer())

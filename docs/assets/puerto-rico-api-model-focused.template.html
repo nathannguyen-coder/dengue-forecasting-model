@@ -1,0 +1,392 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Focused explainer for the Puerto Rico API dengue forecasting and outbreak-alert model.">
+  <title>Puerto Rico dengue API model — focused explainer</title>
+  <style>
+    :root {
+      --ink: #17313b;
+      --muted: #60747a;
+      --paper: #f7f3ea;
+      --card: #fffdf8;
+      --line: #dcd8ce;
+      --teal: #267d78;
+      --teal-soft: #dcefeb;
+      --coral: #de725a;
+      --coral-soft: #fae7df;
+      --gold: #c79536;
+      --gold-soft: #f3e8cb;
+      --navy: #143746;
+      --shadow: 0 18px 46px rgba(28, 55, 63, .09);
+    }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body {
+      margin: 0;
+      color: var(--ink);
+      background:
+        radial-gradient(circle at 8% 4%, rgba(38,125,120,.11), transparent 24rem),
+        radial-gradient(circle at 92% 14%, rgba(222,114,90,.10), transparent 22rem),
+        var(--paper);
+      font-family: Inter, ui-sans-serif, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      line-height: 1.55;
+    }
+    a { color: inherit; }
+    .page { width: min(1180px, calc(100% - 36px)); margin: 0 auto; padding: 22px 0 70px; }
+    .nav {
+      display: flex; align-items: center; justify-content: space-between; gap: 20px;
+      padding: 12px 2px 20px; font-size: .86rem;
+    }
+    .brand { display: flex; align-items: center; gap: 10px; font-weight: 800; letter-spacing: -.02em; }
+    .brand-mark {
+      display: grid; place-items: center; width: 37px; height: 37px; border-radius: 12px;
+      color: white; background: var(--navy); font-family: Georgia, serif;
+    }
+    .nav-links { display: flex; flex-wrap: wrap; gap: 20px; color: var(--muted); }
+    .nav-links a { text-decoration: none; }
+    .hero {
+      position: relative; overflow: hidden; display: grid; grid-template-columns: 1.4fr .75fr;
+      gap: 34px; align-items: end; min-height: 420px; padding: clamp(34px, 6vw, 78px);
+      color: white; border-radius: 32px; background: var(--navy); box-shadow: var(--shadow);
+    }
+    .hero::after {
+      content: ""; position: absolute; width: 360px; height: 360px; right: -90px; top: -130px;
+      border: 58px solid rgba(255,255,255,.055); border-radius: 50%;
+    }
+    .eyebrow, .pill {
+      display: inline-flex; align-items: center; width: fit-content; border-radius: 999px;
+      padding: 6px 10px; font-size: .72rem; font-weight: 800; letter-spacing: .06em;
+      text-transform: uppercase;
+    }
+    .eyebrow { color: #c9eee8; background: rgba(255,255,255,.08); }
+    h1, h2 { font-family: Georgia, "Times New Roman", serif; letter-spacing: -.045em; line-height: 1.04; }
+    h1 { max-width: 780px; margin: 22px 0 18px; font-size: clamp(3rem, 7vw, 6.35rem); font-weight: 500; }
+    h2 { margin: 0; font-size: clamp(2rem, 4vw, 3.55rem); font-weight: 500; }
+    h3 { margin: 0 0 8px; font-size: 1.05rem; letter-spacing: -.015em; }
+    p { margin: 0; }
+    .hero-copy { max-width: 700px; color: #d7e4e6; font-size: clamp(1rem, 1.8vw, 1.25rem); }
+    .hero-note {
+      position: relative; z-index: 1; padding: 24px; border: 1px solid rgba(255,255,255,.16);
+      border-radius: 20px; background: rgba(255,255,255,.07); backdrop-filter: blur(6px);
+    }
+    .hero-note strong { display: block; margin-bottom: 10px; font-family: Georgia, serif; font-size: 1.35rem; }
+    .hero-note p { color: #d6e2e3; font-size: .94rem; }
+    .stats { display: grid; grid-template-columns: repeat(4, 1fr); margin: 22px 0 76px; gap: 12px; }
+    .stat, .card {
+      border: 1px solid var(--line); border-radius: 20px; background: rgba(255,253,248,.91);
+      box-shadow: 0 8px 26px rgba(27,54,62,.045);
+    }
+    .stat { padding: 20px; }
+    .stat-label, .kicker { color: var(--muted); font-size: .7rem; font-weight: 850; letter-spacing: .09em; text-transform: uppercase; }
+    .stat-value { display: block; margin: 5px 0 1px; font-family: Georgia, serif; font-size: 2.3rem; line-height: 1; }
+    .stat-caption { color: var(--muted); font-size: .78rem; }
+    .section { margin-top: 84px; scroll-margin-top: 20px; }
+    .section-head { display: grid; grid-template-columns: 1fr minmax(280px, 470px); gap: 28px; align-items: end; margin-bottom: 24px; }
+    .section-head p { color: var(--muted); }
+    .kicker { margin-bottom: 10px; color: var(--teal); }
+    .grid-2, .grid-3 { display: grid; gap: 16px; }
+    .grid-2 { grid-template-columns: repeat(2, 1fr); }
+    .grid-3 { grid-template-columns: repeat(3, 1fr); }
+    .card { padding: 24px; }
+    .card p { color: var(--muted); }
+    .card-number {
+      display: grid; place-items: center; width: 34px; height: 34px; margin-bottom: 30px;
+      border-radius: 11px; color: white; background: var(--teal); font: 700 1rem Georgia, serif;
+    }
+    .card.coral .card-number { background: var(--coral); }
+    .card.gold .card-number { background: var(--gold); }
+    .pill { margin-top: 18px; color: var(--teal); background: var(--teal-soft); letter-spacing: .02em; text-transform: none; }
+    .pill.coral { color: #9d4435; background: var(--coral-soft); }
+    .pill.gold { color: #775819; background: var(--gold-soft); }
+    .flow {
+      display: grid; grid-template-columns: 1fr 42px 1fr 42px 1fr; align-items: center;
+      gap: 12px; padding: 32px; border-radius: 24px; color: white; background: var(--navy);
+    }
+    .flow-step { min-height: 154px; padding: 22px; border: 1px solid rgba(255,255,255,.15); border-radius: 17px; background: rgba(255,255,255,.06); }
+    .flow-step span { color: #9fd6d1; font-size: .7rem; font-weight: 800; letter-spacing: .08em; text-transform: uppercase; }
+    .flow-step h3 { margin-top: 12px; }
+    .flow-step p { color: #cbdadd; font-size: .88rem; }
+    .arrow { color: #9fd6d1; text-align: center; font-size: 1.7rem; }
+    .objective {
+      display: grid; grid-template-columns: 72px 1fr; gap: 18px; align-items: start;
+      padding: 26px; border-radius: 22px;
+    }
+    .objective.mae { background: var(--teal-soft); }
+    .objective.alert { background: var(--coral-soft); }
+    .objective-icon {
+      display: grid; place-items: center; width: 64px; height: 64px; border-radius: 18px;
+      color: white; background: var(--teal); font: 700 1.2rem Georgia, serif;
+    }
+    .objective.alert .objective-icon { background: var(--coral); }
+    .objective p { color: #52676c; }
+    .formula { margin-top: 11px; font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: .83rem; }
+    .result-panel { overflow: hidden; padding: 0; }
+    .result-head { display: flex; justify-content: space-between; gap: 16px; padding: 22px 24px; border-bottom: 1px solid var(--line); }
+    .result-head p { font-size: .84rem; }
+    .metric-block { padding: 22px 24px; border-bottom: 1px solid var(--line); }
+    .metric-block:last-child { border: 0; }
+    .metric-title { display: flex; justify-content: space-between; gap: 12px; margin-bottom: 10px; font-weight: 750; }
+    .bar-row { display: grid; grid-template-columns: 74px minmax(80px, 1fr) 54px; gap: 10px; align-items: center; margin: 7px 0; font-size: .78rem; }
+    .track { overflow: hidden; height: 9px; border-radius: 99px; background: #e7e4dc; }
+    .fill { height: 100%; border-radius: inherit; background: var(--teal); }
+    .fill.coral { background: var(--coral); }
+    .fill.gold { background: var(--gold); }
+    .audit { padding: 28px; border-radius: 24px; background: var(--navy); color: white; }
+    .audit h3 { font-family: Georgia, serif; font-size: 1.65rem; font-weight: 500; }
+    .audit > p { color: #cfdddf; margin-top: 7px; }
+    .audit-grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 12px; margin-top: 24px; }
+    .audit-card { padding: 18px; border: 1px solid rgba(255,255,255,.15); border-radius: 17px; background: rgba(255,255,255,.06); }
+    .audit-card span { display: block; color: #9fd6d1; font-size: .72rem; font-weight: 800; text-transform: uppercase; }
+    .audit-card strong { display: block; margin: 6px 0 2px; font-family: Georgia, serif; font-size: 1.8rem; }
+    .audit-card small { color: #cbd9db; }
+    .table-wrap { overflow-x: auto; margin-top: 18px; border: 1px solid rgba(255,255,255,.15); border-radius: 16px; }
+    table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: .82rem; }
+    th, td { padding: 13px 15px; text-align: left; border-bottom: 1px solid rgba(255,255,255,.12); }
+    th { color: #9fd6d1; font-size: .69rem; text-transform: uppercase; letter-spacing: .06em; }
+    tr:last-child td { border: 0; }
+    .chart-card { padding: 24px; }
+    .chart-top { display: flex; justify-content: space-between; gap: 18px; align-items: center; margin-bottom: 16px; }
+    .chart-top p { font-size: .84rem; }
+    select { padding: 9px 12px; border: 1px solid var(--line); border-radius: 10px; color: var(--ink); background: white; font: inherit; }
+    .chart-wrap { position: relative; width: 100%; height: 380px; }
+    canvas { width: 100%; height: 100%; }
+    .legend { display: flex; flex-wrap: wrap; gap: 15px; color: var(--muted); font-size: .76rem; margin-top: 12px; }
+    .legend span::before { content: ""; display: inline-block; width: 15px; height: 3px; margin-right: 6px; vertical-align: middle; border-radius: 2px; background: var(--navy); }
+    .legend .prediction::before { background: var(--teal); }
+    .legend .threshold::before { background: var(--gold); }
+    .live-list { display: grid; grid-template-columns: repeat(2, 1fr); gap: 14px; }
+    .live-card { padding: 22px; border: 1px solid var(--line); border-radius: 18px; background: var(--card); }
+    .live-date { color: var(--muted); font-size: .78rem; }
+    .live-number { margin: 8px 0 4px; font-family: Georgia, serif; font-size: 2.45rem; }
+    .live-meta { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 16px; }
+    .live-meta .pill { margin: 0; }
+    .code-map { display: grid; grid-template-columns: repeat(2, 1fr); gap: 12px; }
+    .file { display: block; padding: 18px; border: 1px solid var(--line); border-radius: 15px; background: var(--card); text-decoration: none; }
+    .file code { display: block; margin-bottom: 4px; color: var(--teal); font-weight: 800; }
+    .file span { color: var(--muted); font-size: .82rem; }
+    .warning { padding: 22px; border-left: 5px solid var(--coral); border-radius: 14px; background: var(--coral-soft); }
+    .warning p { color: #6d554f; }
+    footer { display: flex; justify-content: space-between; gap: 20px; margin-top: 72px; padding-top: 20px; border-top: 1px solid var(--line); color: var(--muted); font-size: .76rem; }
+    @media (max-width: 860px) {
+      .hero, .section-head { grid-template-columns: 1fr; }
+      .stats, .grid-3 { grid-template-columns: repeat(2, 1fr); }
+      .flow { grid-template-columns: 1fr; }
+      .arrow { transform: rotate(90deg); }
+      .audit-grid { grid-template-columns: 1fr; }
+    }
+    @media (max-width: 600px) {
+      .page { width: min(100% - 22px, 1180px); }
+      .nav-links { display: none; }
+      .hero { min-height: auto; padding: 31px 24px; border-radius: 24px; }
+      h1 { font-size: 3rem; }
+      .stats, .grid-2, .grid-3, .live-list, .code-map { grid-template-columns: 1fr; }
+      .objective { grid-template-columns: 1fr; }
+      .chart-top { align-items: stretch; flex-direction: column; }
+      .chart-wrap { height: 320px; }
+      footer { flex-direction: column; }
+    }
+    @media print {
+      body { background: white; }
+      .page { width: 100%; }
+      .nav-links, select { display: none; }
+      .hero, .card { box-shadow: none; break-inside: avoid; }
+    }
+  </style>
+</head>
+<body>
+  <main class="page">
+    <nav class="nav">
+      <div class="brand"><span class="brand-mark">PR</span><span>Dengue API model</span></div>
+      <div class="nav-links"><a href="#architecture">Architecture</a><a href="#results">Results</a><a href="#audit">Audit</a><a href="#chart">Actual vs prediction</a><a href="#files">Code</a></div>
+    </nav>
+
+    <header class="hero">
+      <div>
+        <span class="eyebrow">Puerto Rico-wide · public APIs</span>
+        <h1>One model system. Two public-health questions.</h1>
+        <p class="hero-copy">The system estimates weekly dengue cases and separately decides whether to raise an outbreak alert. It uses island-wide health reports plus weather sampled across six Puerto Rico locations.</p>
+      </div>
+      <aside class="hero-note">
+        <strong>The short version</strong>
+        <p>Recent case reports are the strongest signal. When they are delayed, the router uses older reports and tells the model how old they are. Weather-only is the final fallback.</p>
+      </aside>
+    </header>
+
+    <section class="stats" aria-label="Key model results">
+      <div class="stat"><span class="stat-label">Training history</span><span class="stat-value" id="trainingRows">—</span><span class="stat-caption">complete island weeks</span></div>
+      <div class="stat"><span class="stat-label">Best proxy MAE</span><span class="stat-value" id="bestMae">—</span><span class="stat-caption">cases per week</span></div>
+      <div class="stat"><span class="stat-label">Best proxy F1</span><span class="stat-value" id="bestF1">—</span><span class="stat-caption">exact recent cases</span></div>
+      <div class="stat"><span class="stat-label">Archived audit</span><span class="stat-value" id="auditWeeks">—</span><span class="stat-caption">fully covered weeks</span></div>
+    </section>
+
+    <section class="section" id="architecture">
+      <div class="section-head"><div><div class="kicker">Architecture</div><h2>From two APIs to two decisions</h2></div><p>The model does not continuously teach itself after every forecast. A scheduled candidate is retrained only after enough stable labels arrive, and promotion guardrails protect the current champion.</p></div>
+      <div class="flow">
+        <article class="flow-step"><span>01 · Inputs</span><h3>Health + weather APIs</h3><p>PCR and IgM cases, hospitalizations, temperature, rain, humidity, dew point, soil moisture, and evapotranspiration.</p></article>
+        <div class="arrow">→</div>
+        <article class="flow-step"><span>02 · Availability router</span><h3>Use what truly exists</h3><p>Exact recent cases → delayed case history → weather only. Missing case weeks are never invented.</p></article>
+        <div class="arrow">→</div>
+        <article class="flow-step"><span>03 · Outputs</span><h3>Cases + outbreak alert</h3><p>P50/P80/P90 case forecasts plus a separately calibrated outbreak probability and recall-focused alert gate.</p></article>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><div class="kicker">Two objectives</div><h2>MAE and recall answer different questions</h2></div><p>A forecast can improve one goal and worsen the other. The system therefore does not force case-count accuracy and outbreak detection into one score.</p></div>
+      <div class="grid-2">
+        <article class="objective mae"><div class="objective-icon">MAE</div><div><h3>How many cases?</h3><p>P50 is the median weekly case forecast. Mean absolute error reports how many cases the forecast misses by on average. Lower is better.</p><div class="formula">average(|actual cases − predicted cases|)</div></div></article>
+        <article class="objective alert"><div class="objective-icon">R</div><div><h3>Should we warn?</h3><p>The classifier estimates outbreak probability. A recall-focused gate aims to catch at least 80% of outbreaks, accepting extra false alerts when necessary.</p><div class="formula">recall = outbreaks caught ÷ actual outbreaks</div></div></article>
+      </div>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><div class="kicker">Three routes</div><h2>The strongest available evidence wins</h2></div><p>All routes use the same seasonal calendar and weather structure. Their difference is how much case history was actually available before the target week.</p></div>
+      <div class="grid-3">
+        <article class="card gold"><div class="card-number">1</div><h3>Weather only</h3><p>Uses weather, seasonality, independent weather lags, and rolling summaries. It works without case reports but has the weakest case-count accuracy.</p><span class="pill gold">Always available</span></article>
+        <article class="card coral"><div class="card-number">2</div><h3>Weather + delayed cases</h3><p>Uses the newest older report, eight weeks of history ending at that report, hospitalizations, and the report’s age. This matches realistic reporting delays.</p><span class="pill coral">Operational default today</span></article>
+        <article class="card"><div class="card-number">3</div><h3>Weather + exact cases</h3><p>Uses all eight official case weeks immediately before the target. It provides the best historical case-count accuracy when reports are current.</p><span class="pill">Strongest signal</span></article>
+      </div>
+    </section>
+
+    <section class="section" id="results">
+      <div class="section-head"><div><div class="kicker">Historical proxy</div><h2>Current champion results</h2></div><p>These expanding-year results use 125 held-out weeks. They are useful for comparing routes, but target-week weather comes from the finalized historical record.</p></div>
+      <div class="grid-2">
+        <article class="card result-panel"><div class="result-head"><div><h3>Case-count error</h3><p>Mean absolute error · lower is better</p></div><span class="pill">P50 forecast</span></div><div id="maeResults"></div></article>
+        <article class="card result-panel"><div class="result-head"><div><h3>Outbreak alerts</h3><p>Recall and precision · higher is better</p></div><span class="pill coral">Recall gate</span></div><div id="alertResults"></div></article>
+      </div>
+    </section>
+
+    <section class="section" id="audit">
+      <div class="section-head"><div><div class="kicker">Information-available audit</div><h2>What did the model know before the week?</h2></div><p>The stricter audit replaces finalized target-week weather with an archived ECMWF forecast issued before that week. Incomplete archived weeks are excluded rather than filled with hindsight data.</p></div>
+      <article class="audit">
+        <h3>Archived issue-time results</h3>
+        <p id="auditDescription">Loading the committed audit…</p>
+        <div class="audit-grid" id="auditSummary"></div>
+        <div class="table-wrap" id="auditTable"></div>
+      </article>
+      <div class="warning" style="margin-top:16px"><h3>How to read this comparison</h3><p>The proxy has 125 weeks, while the archive has fewer fully covered weeks and uses ECMWF instead of the live “best match” provider. The difference is a stricter sensitivity signal—not a perfectly paired estimate of provider impact. Frozen prospective inputs will become the strongest deployment evidence.</p></div>
+    </section>
+
+    <section class="section" id="chart">
+      <div class="section-head"><div><div class="kicker">Prediction vs actual</div><h2>See the held-out forecasts</h2></div><p>The graph compares official cases, the P50 forecast, and the seasonal outbreak threshold. Switch routes to see how case availability changes the prediction.</p></div>
+      <article class="card chart-card">
+        <div class="chart-top"><div><h3 id="chartTitle">Weather + exact recent cases</h3><p>125 later weeks that were excluded from each fold’s training period</p></div><label for="variantSelect">Model route&nbsp; <select id="variantSelect"><option value="weather_plus_recent_cases">Exact recent cases</option><option value="weather_plus_delayed_cases">Delayed cases</option><option value="weather_only">Weather only</option></select></label></div>
+        <div class="chart-wrap"><canvas id="caseChart" role="img" aria-label="Actual and predicted weekly dengue cases"></canvas></div>
+        <div class="legend"><span>Actual cases</span><span class="prediction">P50 prediction</span><span class="threshold">Outbreak threshold</span></div>
+      </article>
+    </section>
+
+    <section class="section">
+      <div class="section-head"><div><div class="kicker">Latest API run</div><h2>What the champion returns now</h2></div><p>The displayed rows come from the newest committed run. P80 and P90 are cautious upper estimates, not guaranteed confidence intervals.</p></div>
+      <div class="live-list" id="livePredictions"></div>
+    </section>
+
+    <section class="section" id="files">
+      <div class="section-head"><div><div class="kicker">Relevant files</div><h2>Follow the implementation</h2></div><p>Start with the orchestrator, then inspect the operational model, input vintages, audit report, and configuration.</p></div>
+      <div class="code-map">
+        <a class="file" href="../src/continuous_pipeline.py"><code>src/continuous_pipeline.py</code><span>API ingestion, audit, weekly scoring, monthly retraining, and monitoring</span></a>
+        <a class="file" href="../src/puerto_rico_operational.py"><code>src/puerto_rico_operational.py</code><span>Feature routing, classifiers, case regressors, archived weather, and promotion guardrails</span></a>
+        <a class="file" href="../src/official_case_data.py"><code>src/official_case_data.py</code><span>Official case normalization, revisions, and immutable case vintages</span></a>
+        <a class="file" href="../src/near_realtime_outbreak_detection.py"><code>src/near_realtime_outbreak_detection.py</code><span>Weather aggregation, lag features, calibration, and recall gate</span></a>
+        <a class="file" href="../config/operations.json"><code>config/operations.json</code><span>Locations, report-delay policy, recall target, audit settings, and guardrails</span></a>
+        <a class="file" href="../reports/operational/pr_information_available_validation_latest.json"><code>reports/operational/…validation_latest.json</code><span>Standalone archived issue-time audit results</span></a>
+        <a class="file" href="../data/operational/vintages/"><code>data/operational/vintages/</code><span>Frozen case snapshots and exact processed inputs used by live predictions</span></a>
+        <a class="file" href="../models/operational/pr/champion.json"><code>models/operational/pr/champion.json</code><span>Current champion version, features, gates, and historical proxy metrics</span></a>
+      </div>
+    </section>
+
+    <footer><span id="modelFooter">Puerto Rico operational dengue model</span><span>Research use · not an official outbreak declaration</span></footer>
+  </main>
+
+  <script>
+    const MODEL = __MODEL_METADATA__;
+    const VALIDATION = __VALIDATION_ROWS__;
+    const LIVE = __LIVE_PREDICTIONS__;
+    const AUDIT_REPORT = __INFORMATION_AVAILABLE_AUDIT__;
+
+    const ROUTES = {
+      weather_only: {label: "Weather only", color: "gold", caseKey: "weather_only_case_forecast_metrics", alertKey: "weather_only_metrics"},
+      weather_plus_delayed_cases: {label: "Weather + delayed cases", color: "coral", caseKey: "weather_plus_delayed_cases_case_forecast_metrics", alertKey: "weather_plus_delayed_cases_metrics"},
+      weather_plus_recent_cases: {label: "Weather + exact cases", color: "", caseKey: "weather_plus_recent_cases_case_forecast_metrics", alertKey: "weather_plus_recent_cases_metrics"}
+    };
+    const fmt = (value, digits = 1) => Number(value).toFixed(digits);
+    const pct = (value, digits = 1) => `${(Number(value) * 100).toFixed(digits)}%`;
+    const safe = value => String(value).replace(/[&<>'"]/g, char => ({"&":"&amp;","<":"&lt;",">":"&gt;","'":"&#39;",'"':"&quot;"}[char]));
+
+    document.getElementById("trainingRows").textContent = MODEL.training_rows;
+    document.getElementById("bestMae").textContent = fmt(MODEL.weather_plus_recent_cases_case_forecast_metrics.mae, 2);
+    document.getElementById("bestF1").textContent = fmt(MODEL.weather_plus_recent_cases_metrics.f1, 3);
+    document.getElementById("modelFooter").textContent = `${MODEL.model_version} · trained through ${MODEL.training_data_cutoff}`;
+
+    function metricRows(containerId, type) {
+      const maxMae = Math.max(...Object.values(ROUTES).map(route => MODEL[route.caseKey].mae));
+      document.getElementById(containerId).innerHTML = Object.entries(ROUTES).map(([key, route]) => {
+        const metrics = MODEL[type === "case" ? route.caseKey : route.alertKey];
+        const values = type === "case"
+          ? [["Overall", metrics.mae, metrics.mae / maxMae], ["Outbreak", metrics.outbreak_week_mae, metrics.outbreak_week_mae / 80]]
+          : [["Recall", metrics.recall, metrics.recall], ["Precision", metrics.precision, metrics.precision]];
+        return `<div class="metric-block"><div class="metric-title"><span>${route.label}</span><span>${type === "case" ? `MAE ${fmt(metrics.mae,2)}` : `F1 ${fmt(metrics.f1,3)}`}</span></div>${values.map(([label,value,width]) => `<div class="bar-row"><span>${label}</span><div class="track"><div class="fill ${route.color}" style="width:${Math.min(100,width*100)}%"></div></div><strong>${type === "case" ? fmt(value,2) : pct(value)}</strong></div>`).join("")}</div>`;
+      }).join("");
+    }
+
+    function renderAudit() {
+      const audit = AUDIT_REPORT.information_available_validation || AUDIT_REPORT;
+      if (!audit || audit.status !== "complete") {
+        document.getElementById("auditWeeks").textContent = "0";
+        document.getElementById("auditDescription").textContent = "No completed audit is committed yet.";
+        document.getElementById("auditSummary").innerHTML = "";
+        document.getElementById("auditTable").innerHTML = "";
+        return;
+      }
+      document.getElementById("auditWeeks").textContent = audit.covered_weeks;
+      document.getElementById("auditDescription").textContent = `${audit.covered_weeks} of ${audit.eligible_archived_weeks} eligible weeks had complete six-location forecasts from ${audit.coverage_start} through ${audit.coverage_end}.`;
+      const exactCase = audit.case_forecast_metrics.weather_plus_recent_cases;
+      const exactAlert = audit.classifier_metrics.weather_plus_recent_cases;
+      document.getElementById("auditSummary").innerHTML = `<div class="audit-card"><span>Fully covered</span><strong>${audit.covered_weeks}</strong><small>${audit.uncovered_archived_weeks} incomplete or unavailable</small></div><div class="audit-card"><span>Exact-case MAE</span><strong>${fmt(exactCase.mae,2)}</strong><small>cases per week</small></div><div class="audit-card"><span>Exact-case recall</span><strong>${pct(exactAlert.recall)}</strong><small>archived issue-time weather</small></div>`;
+      document.getElementById("auditTable").innerHTML = `<table><thead><tr><th>Route</th><th>Archived MAE</th><th>Archived precision</th><th>Archived recall</th><th>Archived F1</th></tr></thead><tbody>${Object.entries(ROUTES).map(([key,route]) => { const cases = audit.case_forecast_metrics[key]; const alert = audit.classifier_metrics[key]; return `<tr><td>${route.label}</td><td>${fmt(cases.mae,2)}</td><td>${pct(alert.precision)}</td><td>${pct(alert.recall)}</td><td>${fmt(alert.f1,3)}</td></tr>`; }).join("")}</tbody></table>`;
+    }
+
+    let activeVariant = "weather_plus_recent_cases";
+    const canvas = document.getElementById("caseChart");
+    function drawChart() {
+      const rows = VALIDATION.filter(row => row.variant === activeVariant);
+      const wrap = canvas.parentElement;
+      const width = Math.max(300, wrap.clientWidth);
+      const height = wrap.clientHeight;
+      const ratio = Math.max(1, window.devicePixelRatio || 1);
+      canvas.width = width * ratio; canvas.height = height * ratio;
+      canvas.style.width = `${width}px`; canvas.style.height = `${height}px`;
+      const ctx = canvas.getContext("2d"); ctx.scale(ratio,ratio);
+      const pad = {left:46,right:12,top:12,bottom:34};
+      const plotW = width-pad.left-pad.right, plotH = height-pad.top-pad.bottom;
+      const max = Math.ceil(Math.max(...rows.flatMap(row => [row.actual,row.p50,row.threshold]))*1.08/25)*25;
+      const x = i => pad.left + i/(rows.length-1)*plotW;
+      const y = value => pad.top + plotH - value/max*plotH;
+      ctx.font = "11px Inter, sans-serif"; ctx.fillStyle = "#60747a"; ctx.strokeStyle = "#dedbd3"; ctx.lineWidth = 1;
+      for (let i=0;i<=4;i++) { const value=max*i/4, py=y(value); ctx.beginPath();ctx.moveTo(pad.left,py);ctx.lineTo(width-pad.right,py);ctx.stroke();ctx.fillText(String(Math.round(value)),5,py+4); }
+      const line = (field,color,dash=[]) => { ctx.beginPath();ctx.strokeStyle=color;ctx.lineWidth=field==="actual"?2.8:2;ctx.setLineDash(dash);rows.forEach((row,i)=>i?ctx.lineTo(x(i),y(row[field])):ctx.moveTo(x(i),y(row[field])));ctx.stroke();ctx.setLineDash([]); };
+      line("threshold","#c79536",[6,5]); line("p50","#267d78"); line("actual","#17313b");
+      const every = Math.max(1,Math.ceil(rows.length/6));
+      rows.forEach((row,i)=>{ if(i%every===0||i===rows.length-1){ctx.save();ctx.translate(x(i),height-8);ctx.rotate(-.35);ctx.fillText(row.date.slice(0,7),-20,0);ctx.restore();} });
+      document.getElementById("chartTitle").textContent = ROUTES[activeVariant].label;
+    }
+
+    function renderLive() {
+      const container = document.getElementById("livePredictions");
+      if (!LIVE.length) { container.innerHTML = `<div class="card"><p>No committed live predictions yet.</p></div>`; return; }
+      const newestAsOf = [...LIVE.map(row => row.as_of_date)].sort().pop();
+      const rows = LIVE.filter(row => row.as_of_date === newestAsOf).sort((a,b) => Number(a.lead_weeks)-Number(b.lead_weeks));
+      container.innerHTML = rows.map(row => `<article class="live-card"><span class="live-date">Week of ${safe(row.week_start_date)} · ${Number(row.lead_weeks)===0?"current week":"one week ahead"}</span><div class="live-number">${fmt(row.predicted_cases_p50,0)} cases</div><p>P80 ${fmt(row.predicted_cases_p80,0)} · P90 ${fmt(row.predicted_cases_p90,0)} · threshold ${fmt(row.historical_outbreak_threshold_cases,0)}</p><div class="live-meta"><span class="pill">${safe(row.model_variant)}</span><span class="pill coral">${String(row.outbreak_alert).toLowerCase()==="true"?"Alert on":"No alert"} · ${pct(row.outbreak_probability)}</span></div></article>`).join("");
+    }
+
+    metricRows("maeResults","case");
+    metricRows("alertResults","alert");
+    renderAudit();
+    renderLive();
+    drawChart();
+    document.getElementById("variantSelect").addEventListener("change", event => { activeVariant=event.target.value; drawChart(); });
+    let resizeTimer; window.addEventListener("resize",()=>{clearTimeout(resizeTimer);resizeTimer=setTimeout(drawChart,100);});
+  </script>
+</body>
+</html>

@@ -12,6 +12,9 @@ locally or in GitHub Actions:
     promotion, then score and monitor with the resulting champion.
 ``monitor``
     Reconcile old predictions once their target weeks are finalized.
+``audit``
+    Re-run validation with archived weather forecasts that existed before each
+    held-out week, without promoting or replacing the live champion.
 ``import-peru``
     Normalize a manually downloaded official Peru CSV into compact Iquitos
     weekly rows.  This is retained for the legacy city experiment; it does not
@@ -33,6 +36,7 @@ from official_case_data import (
     fetch_puerto_rico_snapshot,
     merge_case_snapshot,
     normalize_peru_iquitos_csv,
+    save_case_vintage,
     write_source_status,
 )
 from puerto_rico_operational import (
@@ -59,7 +63,11 @@ DEFAULT_SOURCE_STATUS = PROJECT_ROOT / "data" / "operational" / "source_status.j
 DEFAULT_METRICS = PROJECT_ROOT / "data" / "operational" / "monitoring" / "latest_metrics.json"
 DEFAULT_REGISTRY = PROJECT_ROOT / "models" / "operational" / "pr"
 DEFAULT_REPORTS = PROJECT_ROOT / "reports" / "operational"
+DEFAULT_INFORMATION_AUDIT = (
+    DEFAULT_REPORTS / "pr_information_available_validation_latest.json"
+)
 DEFAULT_CACHE = PROJECT_ROOT / ".cache" / "near_realtime"
+DEFAULT_VINTAGES = PROJECT_ROOT / "data" / "operational" / "vintages"
 
 
 def champion_metadata_is_compatible(metadata: dict[str, Any] | None) -> bool:
@@ -84,6 +92,10 @@ def ingest_sources(config: dict[str, Any]) -> dict[str, Any]:
     """Refresh official source data without letting one optional source block PR."""
 
     snapshot = fetch_puerto_rico_snapshot(config["puerto_rico"]["catalog_id"])
+    case_vintage_id, case_vintage_path, case_vintage_created = save_case_vintage(
+        snapshot,
+        DEFAULT_VINTAGES / "cases",
+    )
     revisions = merge_case_snapshot(snapshot.weekly_cases, DEFAULT_CASES, DEFAULT_REVISIONS)
     status: dict[str, Any] = {
         "checked_at_utc": datetime.now(timezone.utc).isoformat(),
@@ -95,6 +107,9 @@ def ingest_sources(config: dict[str, Any]) -> dict[str, Any]:
             "normalized_weeks": int(len(snapshot.weekly_cases)),
             "new_or_revised_weeks": int(len(revisions)),
             "latest_complete_week": snapshot.weekly_cases["week_start_date"].max().date().isoformat(),
+            "case_vintage_id": case_vintage_id,
+            "case_vintage_path": str(case_vintage_path.relative_to(PROJECT_ROOT)),
+            "case_vintage_created": case_vintage_created,
         },
     }
     try:
@@ -172,14 +187,24 @@ def train_and_guard(
 
 
 def predict_and_monitor(
-    config: dict[str, Any], as_of: date, refresh: bool
+    config: dict[str, Any],
+    as_of: date,
+    refresh: bool,
+    case_vintage_id: str | None = None,
 ) -> tuple[Any, dict[str, Any]]:
     """Score the champion, append idempotently, and reconcile finalized truth."""
 
     cases = load_official_cases(DEFAULT_CASES)
     champion = load_champion(DEFAULT_REGISTRY)
     new_rows = score_champion(
-        champion, cases, config, DEFAULT_CACHE, as_of=as_of, refresh=refresh
+        champion,
+        cases,
+        config,
+        DEFAULT_CACHE,
+        as_of=as_of,
+        refresh=refresh,
+        input_vintage_dir=DEFAULT_VINTAGES / "model_inputs",
+        case_vintage_id=case_vintage_id,
     )
     append_predictions(new_rows, DEFAULT_PREDICTIONS)
     metrics = reconcile_predictions(
@@ -197,7 +222,8 @@ def build_parser() -> argparse.ArgumentParser:
 
     parser = argparse.ArgumentParser(description="Run the operational dengue pipeline")
     parser.add_argument(
-        "command", choices=["ingest", "weekly", "monthly", "monitor", "import-peru"]
+        "command",
+        choices=["ingest", "weekly", "monthly", "monitor", "audit", "import-peru"],
     )
     parser.add_argument("--config", type=Path, default=DEFAULT_CONFIG)
     parser.add_argument("--as-of", type=date.fromisoformat, help="Local date in YYYY-MM-DD")
@@ -223,7 +249,7 @@ def main() -> None:
         print(f"Imported {len(normalized)} Iquitos weeks ({len(changes)} new/revised).")
         return
 
-    if args.command in {"ingest", "weekly", "monthly"}:
+    if args.command in {"ingest", "weekly", "monthly", "audit"}:
         status = ingest_sources(config)
         print(
             "Puerto Rico official cases: "
@@ -231,6 +257,28 @@ def main() -> None:
             f"latest {status['puerto_rico']['latest_complete_week']}."
         )
     if args.command == "ingest":
+        return
+
+    if args.command == "audit":
+        cases = load_official_cases(DEFAULT_CASES)
+        stable = finalized_cases(
+            cases, as_of, int(config["label_stabilization_weeks"])
+        )
+        _, metadata = train_candidate(stable, config, DEFAULT_CACHE, args.refresh)
+        report = {
+            "evaluated_at_utc": datetime.now(timezone.utc).isoformat(),
+            "training_data_cutoff": metadata["training_data_cutoff"],
+            "candidate_model_version": metadata["model_version"],
+            "does_not_promote_model": True,
+            "headline_validation_basis": metadata["validation_disclosure"][
+                "headline_basis"
+            ],
+            "information_available_validation": metadata[
+                "information_available_validation"
+            ],
+        }
+        _write_json(DEFAULT_INFORMATION_AUDIT, report)
+        print(json.dumps(report, indent=2))
         return
 
     training: dict[str, Any] | None = None
@@ -248,7 +296,12 @@ def main() -> None:
             return
 
     if args.command in {"weekly", "monthly"}:
-        predictions, metrics = predict_and_monitor(config, as_of, args.refresh)
+        predictions, metrics = predict_and_monitor(
+            config,
+            as_of,
+            args.refresh,
+            case_vintage_id=status["puerto_rico"].get("case_vintage_id"),
+        )
         display = predictions[
             [
                 "week_start_date",

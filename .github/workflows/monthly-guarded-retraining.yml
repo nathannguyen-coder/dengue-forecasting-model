@@ -34,6 +34,9 @@ jobs:
       - name: Run offline tests before changing the champion
         run: python -m unittest discover -s tests -v
 
+      - name: Refresh information-available validation audit
+        run: python src/continuous_pipeline.py audit
+
       - name: Train candidate, apply guardrails, predict, and monitor
         run: python src/continuous_pipeline.py monthly
 
@@ -44,7 +47,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
-          git add data/operational models/operational reports/operational docs/puerto-rico-api-model-explainer.html
+          git add data/operational models/operational reports/operational docs/puerto-rico-api-model-explainer.html docs/puerto-rico-api-model-focused.html
           if git diff --cached --quiet; then
             echo "No operational changes to commit."
             exit 0
